@@ -43,7 +43,11 @@ def test_openapi_docs_available(client: TestClient) -> None:
 
 def test_production_settings_reject_default_secret() -> None:
     with pytest.raises(ValidationError):
-        Settings(APP_ENV="production", DEBUG=False)
+        Settings(
+            APP_ENV="production",
+            DEBUG=False,
+            SECRET_KEY="dev-only-change-before-production",
+        )
 
 
 def test_live_trading_cannot_be_enabled_in_v1() -> None:
