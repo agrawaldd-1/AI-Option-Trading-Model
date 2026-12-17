@@ -19,6 +19,7 @@ describe("App", () => {
 
     expect(screen.getByText("NIFTY Options AI")).toBeInTheDocument();
     expect(screen.getByText("Live Trading Disabled (V1)")).toBeInTheDocument();
+    expect(screen.getByText("Market Data")).toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByText("Connected")).toBeInTheDocument();

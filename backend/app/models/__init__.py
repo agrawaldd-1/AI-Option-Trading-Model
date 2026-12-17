@@ -1,1 +1,15 @@
-"""SQLAlchemy ORM models package (populated in later phases)."""
+"""SQLAlchemy ORM models package."""
+
+from app.models.data_quality_report import DataQualityReport
+from app.models.ingestion_job import IngestionJob
+from app.models.instrument import Instrument
+from app.models.market_candle import MarketCandle
+from app.models.raw_market_data import RawMarketData
+
+__all__ = [
+    "Instrument",
+    "MarketCandle",
+    "RawMarketData",
+    "IngestionJob",
+    "DataQualityReport",
+]

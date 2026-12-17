@@ -32,6 +32,20 @@ class Settings(BaseSettings):
     # Safety lock: live trading is disabled in V1
     LIVE_TRADING_ENABLED: bool = False
 
+    # Market Data Provider Settings (Phase 2)
+    MARKET_DATA_PROVIDER: str = "fyers"
+    FYERS_CLIENT_ID: str = ""
+    FYERS_SECRET_KEY: str = ""
+    FYERS_REDIRECT_URI: str = ""
+    FYERS_ACCESS_TOKEN: str = ""
+    FYERS_API_BASE_URL: str = "https://api-t1.fyers.in/api/v3"
+    FYERS_DATA_API_BASE_URL: str = "https://api-t1.fyers.in/data"
+    FYERS_WEBSOCKET_ENABLED: bool = False
+
+    MARKET_DATA_TIMEZONE: str = "Asia/Kolkata"
+    MARKET_DATA_REQUEST_TIMEOUT: int = Field(default=30, ge=1, le=120)
+    MARKET_DATA_MAX_RETRIES: int = Field(default=3, ge=0, le=10)
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: str | list[str]) -> list[str]:
