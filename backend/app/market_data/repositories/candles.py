@@ -59,6 +59,8 @@ class CandleRepository:
                 "vega": c.vega,
                 "provider": c.provider,
                 "source_version": c.source_version,
+                "quality_status": c.quality_status,
+                "tradability_status": c.tradability_status,
                 "ingested_at": now_utc,
             }
             for c in candles
@@ -80,6 +82,8 @@ class CandleRepository:
                 "theta": stmt.excluded.theta,
                 "vega": stmt.excluded.vega,
                 "source_version": stmt.excluded.source_version,
+                "quality_status": stmt.excluded.quality_status,
+                "tradability_status": stmt.excluded.tradability_status,
                 "ingested_at": stmt.excluded.ingested_at,
             },
         )

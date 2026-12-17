@@ -26,3 +26,5 @@ class NormalizedCandle(BaseModel):
     theta: Decimal | None = None
     vega: Decimal | None = None
     source_version: str = "v1"
+    quality_status: Literal["VALID", "SUSPICIOUS", "REJECTED"] = "VALID"
+    tradability_status: Literal["TRADED", "NO_TRADES", "UNKNOWN"] = "UNKNOWN"

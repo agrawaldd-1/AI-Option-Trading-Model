@@ -22,7 +22,14 @@ from app.market_data.repositories.candles import CandleRepository
 from app.market_data.repositories.instruments import InstrumentRepository
 from app.market_data.schemas.candle import SupportedTimeframe
 from app.market_data.schemas.instrument import NormalizedInstrument
+from app.market_data.services.aggregation import TargetTimeframe, persist_aggregated_timeframe
+from app.market_data.services.bulk_ingestion import (
+    request_bulk_cancel,
+    run_resumable_options_csv_import,
+)
 from app.market_data.services.coverage import build_coverage_report
+from app.market_data.services.data_access import HistoricalDataAccessService
+from app.market_data.services.discovery import audit_all_datasets
 from app.market_data.services.ingestion import (
     ConcurrentIngestionError,
     HistoricalIngestionService,
@@ -32,8 +39,14 @@ from app.market_data.services.legacy_import import (
     import_parquet_candles_to_db,
     validate_parquet_dataset,
 )
+from app.market_data.services.trading_calendar import find_missing_trading_sessions
 from app.models.data_quality_report import DataQualityReport
 from app.models.ingestion_job import IngestionJob
+from app.models.phase3_data import (
+    DatasetInventory,
+    IngestionCheckpoint,
+    QuarantinedRecord,
+)
 
 router = APIRouter(prefix="/market-data", tags=["Market Data"])
 
@@ -368,6 +381,202 @@ def trigger_local_import(
         "records_updated": job.records_updated,
         "records_rejected": job.records_rejected,
     }
+
+
+@router.post("/inventory/audit")
+def run_dataset_inventory_audit(db: Session = Depends(get_db)) -> dict[str, Any]:
+    audited = audit_all_datasets(db)
+    return {"total_files": len(audited), "items": audited}
+
+
+@router.get("/inventory")
+def get_dataset_inventory(
+    category: str | None = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    stmt = select(DatasetInventory)
+    if category:
+        stmt = stmt.where(DatasetInventory.dataset_category == category)
+    stmt = stmt.order_by(DatasetInventory.dataset_category.asc(), DatasetInventory.file_name.asc())
+    rows = list(db.execute(stmt).scalars().all())
+    return {
+        "count": len(rows),
+        "items": [
+            {
+                "id": r.id,
+                "file_name": r.file_name,
+                "file_format": r.file_format,
+                "dataset_category": r.dataset_category,
+                "row_count": r.row_count,
+                "file_size_bytes": r.file_size_bytes,
+                "earliest_timestamp": r.earliest_timestamp,
+                "latest_timestamp": r.latest_timestamp,
+                "dataset_version": r.dataset_version,
+                "checksum_sha256": r.checksum_sha256,
+                "audited_at": r.audited_at.isoformat(),
+            }
+            for r in rows
+        ],
+    }
+
+
+class BulkOptionsImportRequest(BaseModel):
+    filename: str = Field(default="nifty_options_3yr_daily.csv", max_length=128)
+    batch_id: str | None = None
+    chunk_size: int = Field(default=5000, ge=100, le=25000)
+    max_rows: int | None = Field(default=None, ge=1, le=2000000)
+
+
+@router.post("/ingestion/bulk-options", status_code=status.HTTP_201_CREATED)
+def trigger_bulk_options_import(
+    req: BulkOptionsImportRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    path = (Path("/data/options") / req.filename).resolve()
+    if not str(path).startswith("/data/options") or not path.exists():
+        raise HTTPException(status_code=404, detail="Options CSV dataset not found.")
+    ckpt = run_resumable_options_csv_import(
+        db=db,
+        csv_path=path,
+        batch_id=req.batch_id,
+        chunk_size=req.chunk_size,
+        max_rows=req.max_rows,
+    )
+    return {
+        "batch_id": ckpt.batch_id,
+        "status": ckpt.status,
+        "is_sample": ckpt.is_sample,
+        "last_processed_row": ckpt.last_processed_row,
+        "inserted_rows": ckpt.inserted_rows,
+        "updated_rows": ckpt.updated_rows,
+        "rejected_rows": ckpt.rejected_rows,
+    }
+
+
+@router.post("/ingestion/bulk-options/{batch_id}/cancel")
+def cancel_bulk_options_import(
+    batch_id: str,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    ckpt = request_bulk_cancel(db, batch_id)
+    if ckpt is None:
+        raise HTTPException(status_code=404, detail="Checkpoint not found.")
+    return {"batch_id": ckpt.batch_id, "status": ckpt.status, "cancel_requested": ckpt.cancel_requested}
+
+
+@router.get("/ingestion/checkpoints")
+def list_ingestion_checkpoints(db: Session = Depends(get_db)) -> dict[str, Any]:
+    rows = list(
+        db.execute(select(IngestionCheckpoint).order_by(IngestionCheckpoint.id.desc()).limit(25))
+        .scalars()
+        .all()
+    )
+    return {
+        "count": len(rows),
+        "items": [
+            {
+                "batch_id": c.batch_id,
+                "dataset_category": c.dataset_category,
+                "last_processed_row": c.last_processed_row,
+                "inserted_rows": c.inserted_rows,
+                "updated_rows": c.updated_rows,
+                "rejected_rows": c.rejected_rows,
+                "is_sample": c.is_sample,
+                "status": c.status,
+                "updated_at": c.updated_at.isoformat(),
+            }
+            for c in rows
+        ],
+    }
+
+
+class AggregateRequest(BaseModel):
+    instrument_id: int = Field(ge=1)
+    target_timeframe: TargetTimeframe
+    exclude_incomplete: bool = True
+
+
+@router.post("/aggregate")
+def aggregate_timeframe(
+    req: AggregateRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        return persist_aggregated_timeframe(
+            db=db,
+            instrument_id=req.instrument_id,
+            target_tf=req.target_timeframe,
+            exclude_incomplete=req.exclude_incomplete,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/quarantine")
+def list_quarantined_records(
+    limit: int = Query(default=50, ge=1, le=500),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    rows = list(
+        db.execute(select(QuarantinedRecord).order_by(QuarantinedRecord.id.desc()).limit(limit))
+        .scalars()
+        .all()
+    )
+    return {
+        "count": len(rows),
+        "items": [
+            {
+                "id": q.id,
+                "batch_id": q.batch_id,
+                "instrument_identifier": q.instrument_identifier,
+                "timeframe": q.timeframe,
+                "reason": q.reason,
+                "quarantined_at": q.quarantined_at.isoformat(),
+            }
+            for q in rows
+        ],
+    }
+
+
+@router.get("/calendar/missing-sessions")
+def get_missing_sessions(
+    instrument_id: int = Query(..., ge=1),
+    timeframe: SupportedTimeframe = "1d",
+    start_date: date = Query(...),
+    end_date: date = Query(...),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return find_missing_trading_sessions(
+        db=db,
+        instrument_id=instrument_id,
+        timeframe=timeframe,
+        start_date=start_date,
+        end_date=end_date,
+    )
+
+
+@router.get("/access/options")
+def query_options_point_in_time(
+    underlying: str = "NIFTY",
+    expiry_date: date | None = None,
+    strike_price: float | None = None,
+    option_type: Literal["CE", "PE"] | None = None,
+    as_of_timestamp: datetime | None = None,
+    tradable_only: bool = False,
+    limit: int = Query(default=100, ge=1, le=1000),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    service = HistoricalDataAccessService(db)
+    items = service.get_options_by_expiry_and_strike(
+        underlying=underlying,
+        expiry_date=expiry_date,
+        strike_price=strike_price,
+        option_type=option_type,
+        as_of_timestamp=as_of_timestamp,
+        tradable_only=tradable_only,
+        limit=limit,
+    )
+    return {"count": len(items), "items": items}
 
 
 @router.get("/ingestion/jobs")

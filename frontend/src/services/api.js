@@ -48,3 +48,20 @@ export async function fetchInstruments(limit = 20) {
   });
   return response.data;
 }
+
+export async function fetchDatasetInventory() {
+  const response = await apiClient.get("/market-data/inventory");
+  return response.data;
+}
+
+export async function runDatasetAudit() {
+  const response = await apiClient.post("/market-data/inventory/audit");
+  return response.data;
+}
+
+export async function fetchQuarantine(limit = 20) {
+  const response = await apiClient.get("/market-data/quarantine", {
+    params: { limit },
+  });
+  return response.data;
+}

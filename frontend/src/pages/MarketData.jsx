@@ -9,10 +9,13 @@ import {
 } from "lucide-react";
 import {
   fetchCoverage,
+  fetchDatasetInventory,
   fetchIngestionJobs,
   fetchInstruments,
   fetchProviderStatus,
   fetchQualityReports,
+  fetchQuarantine,
+  runDatasetAudit,
   testProviderConnection,
 } from "../services/api";
 
@@ -23,6 +26,9 @@ export default function MarketData() {
   const [jobs, setJobs] = useState([]);
   const [qualityReports, setQualityReports] = useState([]);
   const [instruments, setInstruments] = useState([]);
+  const [inventory, setInventory] = useState([]);
+  const [quarantineCount, setQuarantineCount] = useState(0);
+  const [auditing, setAuditing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [testingConn, setTestingConn] = useState(false);
   const [error, setError] = useState(null);
@@ -31,18 +37,22 @@ export default function MarketData() {
     setLoading(true);
     setError(null);
     try {
-      const [prov, cov, jobRes, qualRes, instRes] = await Promise.all([
+      const [prov, cov, jobRes, qualRes, instRes, invRes, qRes] = await Promise.all([
         fetchProviderStatus(),
         fetchCoverage(),
         fetchIngestionJobs(10),
         fetchQualityReports(10),
         fetchInstruments(10),
+        fetchDatasetInventory(),
+        fetchQuarantine(5),
       ]);
       setProviderStatus(prov);
       setCoverage(cov);
       setJobs(jobRes.items || []);
       setQualityReports(qualRes.items || []);
       setInstruments(instRes.items || []);
+      setInventory(invRes.items || []);
+      setQuarantineCount(qRes.count || 0);
     } catch (err) {
       setError(err?.message || "Failed to load market data overview");
     } finally {
@@ -86,6 +96,23 @@ export default function MarketData() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={async () => {
+              setAuditing(true);
+              try {
+                await runDatasetAudit();
+                await loadAll();
+              } finally {
+                setAuditing(false);
+              }
+            }}
+            disabled={auditing}
+            className="inline-flex items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3.5 py-2 text-sm font-medium text-sky-300 transition hover:bg-sky-500/20 disabled:opacity-50"
+          >
+            {auditing ? "Auditing..." : "Audit Local Datasets"}
+          </button>
+
           <button
             type="button"
             onClick={handleTestConnection}
@@ -255,6 +282,44 @@ export default function MarketData() {
             </ul>
           )}
         </div>
+      </div>
+
+      <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-300">
+            Audited Dataset Inventory ({inventory.length} files · Quarantined: {quarantineCount})
+          </h3>
+        </div>
+        {inventory.length === 0 ? (
+          <p className="mt-3 text-sm text-slate-400">
+            Run &ldquo;Audit Local Datasets&rdquo; to inspect CSV &amp; Parquet files.
+          </p>
+        ) : (
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-800 text-xs uppercase text-slate-400">
+                <tr>
+                  <th className="py-2 pr-4">File</th>
+                  <th className="py-2 pr-4">Category</th>
+                  <th className="py-2 pr-4">Rows</th>
+                  <th className="py-2 pr-4">Earliest</th>
+                  <th className="py-2">Latest</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {inventory.slice(0, 12).map((item) => (
+                  <tr key={item.id}>
+                    <td className="py-2 pr-4 font-medium">{item.file_name}</td>
+                    <td className="py-2 pr-4">{item.dataset_category}</td>
+                    <td className="py-2 pr-4">{item.row_count.toLocaleString()}</td>
+                    <td className="py-2 pr-4">{item.earliest_timestamp || "—"}</td>
+                    <td className="py-2">{item.latest_timestamp || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">

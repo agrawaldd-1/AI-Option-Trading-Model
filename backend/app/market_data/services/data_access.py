@@ -1,0 +1,97 @@
+from datetime import date, datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.market_data.services.normalization import ensure_utc
+from app.models.instrument import Instrument
+from app.models.market_candle import MarketCandle
+
+
+class HistoricalDataAccessService:
+    """Unified, point-in-time historical data access layer for strategies and ML."""
+
+    def __init__(self, db: Session) -> None:
+        self._db = db
+
+    def get_candles(
+        self,
+        instrument_id: int,
+        timeframe: str,
+        start_ts: datetime | None = None,
+        end_ts: datetime | None = None,
+        as_of_timestamp: datetime | None = None,
+        valid_only: bool = True,
+        tradable_only: bool = False,
+        limit: int = 5000,
+    ) -> list[MarketCandle]:
+        stmt = select(MarketCandle).where(
+            MarketCandle.instrument_id == instrument_id,
+            MarketCandle.timeframe == timeframe,
+        )
+        if valid_only:
+            stmt = stmt.where(MarketCandle.quality_status == "VALID")
+        if tradable_only:
+            stmt = stmt.where(MarketCandle.tradability_status == "TRADED")
+        if start_ts is not None:
+            stmt = stmt.where(MarketCandle.timestamp >= ensure_utc(start_ts))
+        if end_ts is not None:
+            stmt = stmt.where(MarketCandle.timestamp <= ensure_utc(end_ts))
+        if as_of_timestamp is not None:
+            # Strict point-in-time boundary to prevent look-ahead leakage
+            stmt = stmt.where(MarketCandle.timestamp <= ensure_utc(as_of_timestamp))
+
+        stmt = stmt.order_by(MarketCandle.timestamp.asc()).limit(limit)
+        return list(self._db.execute(stmt).scalars().all())
+
+    def get_options_by_expiry_and_strike(
+        self,
+        underlying: str = "NIFTY",
+        expiry_date: date | None = None,
+        strike_price: float | None = None,
+        option_type: str | None = None,
+        as_of_timestamp: datetime | None = None,
+        tradable_only: bool = False,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        stmt = (
+            select(MarketCandle, Instrument)
+            .join(Instrument, MarketCandle.instrument_id == Instrument.id)
+            .where(
+                Instrument.underlying == underlying,
+                Instrument.instrument_type == "OPTION",
+                MarketCandle.quality_status == "VALID",
+            )
+        )
+        if expiry_date is not None:
+            stmt = stmt.where(Instrument.expiry_date == expiry_date)
+        if strike_price is not None:
+            stmt = stmt.where(Instrument.strike_price == strike_price)
+        if option_type is not None:
+            stmt = stmt.where(Instrument.option_type == option_type.upper())
+        if tradable_only:
+            stmt = stmt.where(MarketCandle.tradability_status == "TRADED")
+        if as_of_timestamp is not None:
+            stmt = stmt.where(MarketCandle.timestamp <= ensure_utc(as_of_timestamp))
+
+        stmt = stmt.order_by(MarketCandle.timestamp.asc()).limit(limit)
+        rows = self._db.execute(stmt).all()
+        return [
+            {
+                "symbol": inst.symbol,
+                "expiry_date": inst.expiry_date.isoformat() if inst.expiry_date else None,
+                "strike_price": str(inst.strike_price),
+                "option_type": inst.option_type,
+                "timestamp": candle.timestamp.isoformat(),
+                "timeframe": candle.timeframe,
+                "open": str(candle.open),
+                "high": str(candle.high),
+                "low": str(candle.low),
+                "close": str(candle.close),
+                "volume": candle.volume,
+                "open_interest": candle.open_interest,
+                "tradability_status": candle.tradability_status,
+            }
+            for candle, inst in rows
+        ]

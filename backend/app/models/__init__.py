@@ -4,6 +4,11 @@ from app.models.data_quality_report import DataQualityReport
 from app.models.ingestion_job import IngestionJob
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
+from app.models.phase3_data import (
+    DatasetInventory,
+    IngestionCheckpoint,
+    QuarantinedRecord,
+)
 from app.models.raw_market_data import RawMarketData
 
 __all__ = [
@@ -12,4 +17,7 @@ __all__ = [
     "RawMarketData",
     "IngestionJob",
     "DataQualityReport",
+    "DatasetInventory",
+    "IngestionCheckpoint",
+    "QuarantinedRecord",
 ]

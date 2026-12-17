@@ -50,6 +50,8 @@ class MarketCandle(Base):
     vega: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)
     provider: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     source_version: Mapped[str] = mapped_column(String(32), nullable=False, default="v1")
+    quality_status: Mapped[str] = mapped_column(String(24), nullable=False, default="VALID", index=True)
+    tradability_status: Mapped[str] = mapped_column(String(24), nullable=False, default="UNKNOWN", index=True)
     ingested_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
