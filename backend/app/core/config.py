@@ -1,0 +1,59 @@
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Centralized application settings loaded from environment / .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    APP_NAME: str = "NIFTY Options AI"
+    APP_VERSION: str = "0.1.0"
+    APP_ENV: Literal["development", "staging", "production", "test"] = "development"
+    DEBUG: bool = False
+    API_V1_PREFIX: str = "/api/v1"
+    SECRET_KEY: str = Field(default="dev-only-change-before-production", min_length=8)
+    DATABASE_URL: str = (
+        "postgresql+psycopg://nifty_user:nifty_dev_password@localhost:5432/nifty_options_ai"
+    )
+    CORS_ORIGINS: list[str] = Field(
+        default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
+    )
+    LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+
+    # Safety lock: live trading is disabled in V1
+    LIVE_TRADING_ENABLED: bool = False
+
+    @field_validator("CORS_ORIGINS", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, value: str | list[str]) -> list[str]:
+        if isinstance(value, str):
+            return [origin.strip() for origin in value.split(",") if origin.strip()]
+        return value
+
+    @model_validator(mode="after")
+    def validate_production_settings(self) -> "Settings":
+        if self.APP_ENV == "production":
+            if self.SECRET_KEY == "dev-only-change-before-production" or len(self.SECRET_KEY) < 32:
+                raise ValueError(
+                    "Production requires a strong SECRET_KEY (>= 32 chars) via environment."
+                )
+            if self.DEBUG:
+                raise ValueError("DEBUG must be False in production.")
+        if self.LIVE_TRADING_ENABLED:
+            raise ValueError("LIVE_TRADING_ENABLED cannot be True in V1.")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()

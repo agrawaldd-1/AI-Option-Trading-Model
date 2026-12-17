@@ -1,0 +1,13 @@
+.git
+.github
+historical
+nse_fo_options_3yr
+docs
+**/__pycache__
+**/.pytest_cache
+**/node_modules
+**/dist
+.env
+*.parquet
+*.csv
+*.zip

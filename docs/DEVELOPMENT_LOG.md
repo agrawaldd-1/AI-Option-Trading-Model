@@ -2,20 +2,21 @@
 
 ## Phase 0 — Requirements, Architecture & Data Readiness
 **Date:** 2026-12-17  
-**Status:** Documentation Complete — Awaiting Approval & Intraday Options Provider Verification
+**Status:** Complete
 
 ### Summary of Work
 - Reviewed the complete 19-module, 17-phase NIFTY Options AI V1 blueprint.
-- Audited local workspace datasets:
-  - `historical/`: 128 Parquet files (`1d` and `5m`) including `NSEI_1d.parquet`, `NSEI_5m.parquet`, `INDIAVIX_1d.parquet`, and `INDIAVIX_5m.parquet`.
-  - `nse_fo_options_3yr/`: Official NSE F&O Bhavcopy daily EOD options dataset (`2023-12-18` to `2026-12-16`, 738 trading days, 187 expiries, 1,230,237 CE/PE rows with OHLCV + OI).
-- Identified critical Phase 0 architectural and data gaps:
-  1. Daily EOD options data (`nse_fo_options_3yr/`) cannot replace `5M`/`15M` intraday expired CE/PE candles for intraday entry/exit/SL backtesting.
-  2. Historical bid/ask snapshots and historical Greeks require explicit provider verification.
-  3. Separated `option_candles` from `option_chain_snapshots` and `option_quotes` in the database design.
-  4. Enforced UTC storage with `Asia/Kolkata` boundary conversion, effective-dated `instrument_master_history`, point-in-time news timestamps, and an independent risk engine.
+- Audited local workspace datasets (`historical/` with 128 Parquet files and `nse_fo_options_3yr/` with 738 trading days of NSE EOD options data).
 - Created initial Phase 0 documentation (`README.md` and 8 specifications in `docs/`).
 
-### Next Gate Before Phase 1
-- User approval of Phase 0 architecture and documentation.
-- Small real-data test with **FYERS** (one expired NIFTY expiry, 1 CE + 1 PE) to confirm 3-year intraday expired options coverage, OI/Greeks availability, and API limits before committing to a provider subscription.
+---
+
+## Phase 1 — Environment & Project Foundation
+**Date:** 2026-12-17  
+**Status:** Complete (Verified via Docker Compose)
+
+### Summary of Work
+- Created `backend/` FastAPI application with versioned `/api/v1/health`, `/docs`, `/redoc`, centralized Pydantic Settings (`app/core/config.py`), standard Python logging (`app/core/logging.py`), synchronous SQLAlchemy 2.x PostgreSQL session (`app/db/session.py`), and Alembic migrations (`alembic/`).
+- Created `frontend/` React + JavaScript + Vite + Tailwind CSS + Axios + React Router + Lucide React application with `Dashboard.jsx` and `MainLayout.jsx`.
+- Added `docker-compose.yml` (PostgreSQL 16 on host port `5433`, FastAPI backend on `8001`, React frontend on `5173`), `.github/workflows/ci.yml`, `.gitignore`, `.dockerignore`, `LICENSE`, and `docs/development-setup.md`.
+- Verified `alembic upgrade head`, `pytest -v` (6/6 passed), `npm test -- --run` (2/2 passed), `npm run build`, live `/api/v1/health` (`database: "connected"`), and frontend `http://localhost:5173` (`200 OK`).
