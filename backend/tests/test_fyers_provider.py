@@ -174,3 +174,14 @@ def test_rate_limit_retries_then_raises_and_malformed_json() -> None:
 
     with pytest.raises(ProviderDataError):
         provider.get_historical_candles("NSE:NIFTY50-INDEX", "5m", date(2025, 1, 1), date(2025, 1, 2))
+
+
+def test_websocket_tick_normalization() -> None:
+    from app.market_data.providers.fyers.websocket import FyersWebSocketManager
+
+    tick = FyersWebSocketManager.normalize_tick(
+        '{"symbol":"NSE:NIFTY50-INDEX","ltp":24150.5,"vol_traded_today":100,"oi":5000}'
+    )
+    assert tick["symbol"] == "NSE:NIFTY50-INDEX"
+    assert tick["ltp"] == "24150.5"
+    assert tick["oi"] == 5000

@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -26,6 +27,11 @@ from app.market_data.services.ingestion import (
     ConcurrentIngestionError,
     HistoricalIngestionService,
 )
+from app.market_data.services.legacy_import import (
+    import_nse_options_csv_to_db,
+    import_parquet_candles_to_db,
+    validate_parquet_dataset,
+)
 from app.models.data_quality_report import DataQualityReport
 from app.models.ingestion_job import IngestionJob
 
@@ -51,7 +57,7 @@ class HistoricalIngestionRequest(BaseModel):
     include_greeks: bool = False
     is_expired_option: bool = False
     dry_run: bool = False
-    max_records: int | None = Field(default=500, ge=1, le=5000)
+    max_records: int | None = Field(default=None, ge=1, le=50000)
 
     @model_validator(mode="after")
     def validate_dates(self) -> "HistoricalIngestionRequest":
@@ -291,6 +297,68 @@ def trigger_historical_ingestion(
     except Exception as exc:
         raise _handle_provider_exception(exc) from exc
 
+    return {
+        "job_id": job.id,
+        "batch_id": job.batch_id,
+        "status": job.status,
+        "records_received": job.records_received,
+        "records_inserted": job.records_inserted,
+        "records_updated": job.records_updated,
+        "records_rejected": job.records_rejected,
+    }
+
+
+class LocalImportRequest(BaseModel):
+    dataset_type: Literal["parquet_index", "nse_options_csv"]
+    filename: str = Field(min_length=1, max_length=128)
+    symbol: str = Field(default="NSE:NIFTY50-INDEX", max_length=128)
+    underlying: str = Field(default="NIFTY", max_length=32)
+    timeframe: SupportedTimeframe = "5m"
+    max_rows: int | None = Field(default=None, ge=1, le=2000000)
+
+
+@router.get("/ingestion/local-datasets")
+def list_local_datasets() -> dict[str, Any]:
+    hist_dir = Path("/data/historical")
+    opt_dir = Path("/data/options")
+    return {
+        "historical_mounted": hist_dir.exists(),
+        "options_mounted": opt_dir.exists(),
+        "sample_parquet": [
+            validate_parquet_dataset(hist_dir / name)
+            for name in ("NSEI_1d.parquet", "NSEI_5m.parquet", "INDIAVIX_1d.parquet", "INDIAVIX_5m.parquet")
+            if (hist_dir / name).exists()
+        ],
+        "options_csv_available": (opt_dir / "nifty_options_3yr_daily.csv").exists(),
+    }
+
+
+@router.post("/ingestion/import-local", status_code=status.HTTP_201_CREATED)
+def trigger_local_import(
+    req: LocalImportRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    if req.dataset_type == "parquet_index":
+        path = (Path("/data/historical") / req.filename).resolve()
+        if not str(path).startswith("/data/historical") or not path.exists():
+            raise HTTPException(status_code=404, detail="Parquet dataset not found.")
+        job = import_parquet_candles_to_db(
+            db=db,
+            parquet_path=path,
+            symbol=req.symbol,
+            underlying=req.underlying,
+            timeframe=req.timeframe,
+            max_rows=req.max_rows,
+        )
+    else:
+        path = (Path("/data/options") / req.filename).resolve()
+        if not str(path).startswith("/data/options") or not path.exists():
+            raise HTTPException(status_code=404, detail="Options CSV dataset not found.")
+        job = import_nse_options_csv_to_db(
+            db=db,
+            csv_path=path,
+            max_rows=req.max_rows,
+        )
     return {
         "job_id": job.id,
         "batch_id": job.batch_id,

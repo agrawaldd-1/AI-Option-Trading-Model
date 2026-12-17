@@ -48,3 +48,30 @@ def test_validation_detects_invalid_ohlc_duplicates_gaps_and_zero_volume() -> No
     assert summary.gap_count >= 1
     assert len(summary.valid_candles) == 2
     assert summary.validation_status == "INCOMPLETE"
+
+
+def test_daily_options_eod_preserves_zero_volume_settlement_rows() -> None:
+    ts = datetime(2023, 12, 18, 10, 0, tzinfo=timezone.utc)
+    eod_zero_vol = NormalizedCandle(
+        provider="nse_bhavcopy",
+        symbol="NIFTY_2023-12-21_18200.0_CE",
+        timeframe="1d",
+        timestamp=ts,
+        open=Decimal("0.0"),
+        high=Decimal("0.0"),
+        low=Decimal("0.0"),
+        close=Decimal("1699.8"),
+        volume=0,
+        open_interest=0,
+    )
+
+    strict_res = validate_candles([eod_zero_vol], policy="strict_ohlc")
+    assert strict_res.invalid_ohlc_count == 1
+    assert len(strict_res.valid_candles) == 0
+
+    eod_res = validate_candles([eod_zero_vol], policy="daily_options_eod")
+    assert eod_res.invalid_ohlc_count == 0
+    assert eod_res.eod_settlement_only_count == 1
+    assert eod_res.zero_volume_count == 1
+    assert len(eod_res.valid_candles) == 1
+    assert eod_res.validation_status == "VALID"

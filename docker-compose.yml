@@ -24,7 +24,7 @@ services:
     container_name: nifty_options_backend
     restart: unless-stopped
     env_file:
-      - ./backend/.env.example
+      - ./backend/.env
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-nifty_user}:${POSTGRES_PASSWORD:-nifty_dev_password}@postgres:5432/${POSTGRES_DB:-nifty_options_ai}
     ports:
@@ -34,6 +34,8 @@ services:
         condition: service_healthy
     volumes:
       - ./backend:/app
+      - ./historical:/data/historical:ro
+      - ./nse_fo_options_3yr:/data/options:ro
 
   frontend:
     build:

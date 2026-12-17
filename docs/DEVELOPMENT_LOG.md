@@ -35,3 +35,18 @@
 - Added `/api/v1/market-data/*` endpoints and the React `MarketData` page.
 - Verified `pytest -v` (`15 passed`), `vitest --run` (`2 passed`), `vite build` (`3.51s`), and live `/api/v1/market-data/providers/status` & `/coverage`.
 - **Pending Live Gate:** Live FYERS authentication & small-sample PoC (`NIFTY`, `INDIAVIX`, 1 expired CE, 1 expired PE) remain unexecuted until `FYERS_CLIENT_ID` and `FYERS_ACCESS_TOKEN` are placed in local `backend/.env`.
+
+---
+
+## Phase 2.1 — Integration Fixes & Verification
+**Date:** 2026-12-18  
+**Status:** Code & Local Data Fixes Complete (Live FYERS Credentials Pending)
+
+### Summary of Work
+- Fixed `docker-compose.yml` to load `./backend/.env` instead of `./backend/.env.example`, and mounted `./historical:/data/historical:ro` and `./nse_fo_options_3yr:/data/options:ro`.
+- Added PostgreSQL partial unique index `uq_ingestion_jobs_active_running` (`c6c298612b0e_add_partial_unique_index_for_running_.py`) for atomic concurrency control, proper `db.rollback()` on failures, `TRUNCATED` / `NO_DATA` statuses (no silent truncation), and `recover_stale_running_jobs()`.
+- Added `daily_options_eod` validation policy (preserving zero-volume EOD settlement rows), date-range bounds checks, intraday session checks, conflicting duplicate checks, and per-Greek completeness counts.
+- Implemented Parquet (`import_parquet_candles_to_db`) and NSE options CSV (`import_nse_options_csv_to_db`) importers; verified importing `NSEI_1d.parquet` (`1,452` rows) and `nifty_options_3yr_daily.csv` sample (`500` rows) into PostgreSQL.
+- Implemented real async `FyersWebSocketManager` (`websockets`) and tick normalization.
+- Regenerated `frontend/package-lock.json` on `node:20-slim` (glibc) and restored `npm ci` in `.github/workflows/ci.yml` (`npm ci && npm test -- --run && npm run build` verified).
+- Verified `pytest -v` (`17 passed`), `vitest --run` (`2 passed`), `vite build`, and live `/api/v1/market-data/coverage`.

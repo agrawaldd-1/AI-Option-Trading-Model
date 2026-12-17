@@ -119,11 +119,10 @@ export default function MarketData() {
 
       {connectionResult && (
         <div
-          className={`flex items-center gap-3 rounded-lg border p-4 text-sm ${
-            connectionResult.connected
+          className={`flex items-center gap-3 rounded-lg border p-4 text-sm ${connectionResult.connected
               ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
               : "border-amber-500/40 bg-amber-500/10 text-amber-200"
-          }`}
+            }`}
         >
           {connectionResult.connected ? (
             <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400" />

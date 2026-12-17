@@ -1,7 +1,8 @@
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.market_data.providers.base import MarketDataProvider, ProviderFetchResult
@@ -9,7 +10,7 @@ from app.market_data.repositories.candles import CandleRepository
 from app.market_data.repositories.instruments import InstrumentRepository
 from app.market_data.schemas.candle import SupportedTimeframe
 from app.market_data.schemas.instrument import NormalizedInstrument
-from app.market_data.services.validation import validate_candles
+from app.market_data.services.validation import ValidationPolicy, validate_candles
 from app.models.data_quality_report import DataQualityReport
 from app.models.ingestion_job import IngestionJob
 from app.models.raw_market_data import RawMarketData
@@ -19,32 +20,31 @@ class ConcurrentIngestionError(Exception):
     """Raised when an identical ingestion job is already running."""
 
 
+def recover_stale_running_jobs(db: Session, max_age_minutes: int = 30) -> int:
+    """Mark stale RUNNING ingestion jobs older than max_age_minutes as FAILED."""
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)
+    stmt = (
+        update(IngestionJob)
+        .where(IngestionJob.status == "RUNNING", IngestionJob.started_at < cutoff)
+        .values(
+            status="FAILED",
+            error_message=f"Recovered stale RUNNING job older than {max_age_minutes}m",
+            completed_at=datetime.now(timezone.utc),
+        )
+    )
+    res = db.execute(stmt)
+    db.commit()
+    return int(res.rowcount or 0)
+
+
 class HistoricalIngestionService:
-    """Multi-stage historical market-data ingestion pipeline."""
+    """Multi-stage historical market-data ingestion pipeline with atomic concurrency control."""
 
     def __init__(self, db: Session, provider: MarketDataProvider) -> None:
         self._db = db
         self._provider = provider
         self._instrument_repo = InstrumentRepository(db)
         self._candle_repo = CandleRepository(db)
-
-    def _ensure_no_concurrent_job(
-        self,
-        symbol: str,
-        timeframe: str,
-    ) -> None:
-        existing = self._db.execute(
-            select(IngestionJob).where(
-                IngestionJob.provider == self._provider.name,
-                IngestionJob.instrument_identifier == symbol,
-                IngestionJob.timeframe == timeframe,
-                IngestionJob.status == "RUNNING",
-            )
-        ).scalar_one_or_none()
-        if existing is not None:
-            raise ConcurrentIngestionError(
-                f"Ingestion already RUNNING for {symbol} ({timeframe}) [batch={existing.batch_id}]."
-            )
 
     def ingest_historical_candles(
         self,
@@ -58,9 +58,8 @@ class HistoricalIngestionService:
         is_expired_option: bool = False,
         dry_run: bool = False,
         max_records: int | None = None,
+        validation_policy: ValidationPolicy = "strict_ohlc",
     ) -> IngestionJob:
-        self._ensure_no_concurrent_job(instrument.symbol, timeframe)
-
         batch_id = str(uuid.uuid4())
         job = IngestionJob(
             batch_id=batch_id,
@@ -74,7 +73,15 @@ class HistoricalIngestionService:
             started_at=datetime.now(timezone.utc),
         )
         self._db.add(job)
-        self._db.flush()
+        try:
+            # Atomic concurrency guard enforced by PostgreSQL partial unique index
+            self._db.commit()
+            self._db.refresh(job)
+        except IntegrityError as exc:
+            self._db.rollback()
+            raise ConcurrentIngestionError(
+                f"Ingestion already RUNNING for {instrument.symbol} ({timeframe})."
+            ) from exc
 
         try:
             if is_expired_option:
@@ -95,13 +102,18 @@ class HistoricalIngestionService:
                     include_oi=include_oi,
                 )
 
-            candles = fetch_res.items
-            if max_records is not None and max_records > 0:
-                candles = candles[:max_records]
+            all_candles = fetch_res.items
+            total_received = len(all_candles)
+            truncated = False
 
-            job.records_received = len(candles)
+            if max_records is not None and max_records > 0 and total_received > max_records:
+                candles = all_candles[:max_records]
+                truncated = True
+            else:
+                candles = all_candles
 
-            # Persist immutable raw provider response
+            job.records_received = total_received
+
             if not dry_run:
                 raw_record = RawMarketData(
                     provider=self._provider.name,
@@ -115,10 +127,15 @@ class HistoricalIngestionService:
                 )
                 self._db.add(raw_record)
 
-            validation = validate_candles(candles)
+            validation = validate_candles(
+                candles,
+                policy=validation_policy,
+                requested_from=start_date,
+                requested_to=end_date,
+            )
             job.records_rejected = len(validation.rejected_records)
 
-            if not dry_run:
+            if not dry_run and candles:
                 db_inst = self._instrument_repo.upsert_instrument(instrument)
                 inserted, updated = self._candle_repo.upsert_candles(
                     instrument_id=db_inst.id,
@@ -127,6 +144,7 @@ class HistoricalIngestionService:
                 job.records_inserted = inserted
                 job.records_updated = updated
 
+            if not dry_run:
                 quality = DataQualityReport(
                     ingestion_job_id=job.id,
                     instrument_identifier=instrument.symbol,
@@ -141,22 +159,42 @@ class HistoricalIngestionService:
                     gap_count=validation.gap_count,
                     validation_status=validation.validation_status,
                     report_details={
+                        "truncated": truncated,
+                        "processed_count": len(candles),
+                        "eod_settlement_only_count": validation.eod_settlement_only_count,
+                        "out_of_session_count": validation.out_of_session_count,
+                        "out_of_range_count": validation.out_of_range_count,
+                        "conflicting_duplicate_count": validation.conflicting_duplicate_count,
+                        "missing_iv_count": validation.missing_iv_count,
+                        "missing_delta_count": validation.missing_delta_count,
+                        "missing_gamma_count": validation.missing_gamma_count,
+                        "missing_theta_count": validation.missing_theta_count,
+                        "missing_vega_count": validation.missing_vega_count,
                         "rejected_records": validation.rejected_records[:50],
                         "outlier_flags": validation.outlier_flags[:50],
                     },
                 )
                 self._db.add(quality)
 
-            job.status = "DRY_RUN" if dry_run else "COMPLETED"
+            if total_received == 0:
+                job.status = "NO_DATA"
+            elif truncated:
+                job.status = "DRY_RUN_TRUNCATED" if dry_run else "TRUNCATED"
+            else:
+                job.status = "DRY_RUN" if dry_run else "COMPLETED"
+
             job.completed_at = datetime.now(timezone.utc)
             self._db.commit()
             self._db.refresh(job)
             return job
 
         except Exception as exc:
-            job.status = "FAILED"
-            job.error_message = str(exc)
-            job.completed_at = datetime.now(timezone.utc)
-            self._db.commit()
-            self._db.refresh(job)
+            self._db.rollback()
+            persisted_job = self._db.get(IngestionJob, job.id)
+            if persisted_job is not None:
+                persisted_job.status = "FAILED"
+                persisted_job.error_message = str(exc)
+                persisted_job.completed_at = datetime.now(timezone.utc)
+                self._db.commit()
+                self._db.refresh(persisted_job)
             raise

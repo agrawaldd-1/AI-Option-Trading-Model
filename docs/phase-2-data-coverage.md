@@ -16,4 +16,12 @@ Profiled directly via `app.market_data.services.legacy_import.profile_nse_option
 
 - **Status:** **Not yet executed against live FYERS servers** because `FYERS_CLIENT_ID` and `FYERS_ACCESS_TOKEN` are not configured in `backend/.env`.
 - **Verified with Mocked HTTP Transport:** Auth success/failure, `429` retry/backoff, malformed JSON handling, expiry discovery, expired CE/PE contract discovery, optional OI/Greeks parsing (with `None` preserved when absent), quotes, and market depth.
-- **Required Before Bulk Download (Phase 3):** Add FYERS credentials to `backend/.env`, run `POST /api/v1/market-data/providers/test-connection`, and execute small-sample PoC tests for NIFTY `1m`/`5m`/`15m`/`1h`/`1d`, India VIX, and 1 expired CE + 1 expired PE contract.
+## 3. Phase 2.1 Database Import & Coverage Verification
+
+- **Mounted Read-Only Datasets:** `./historical` (`/data/historical:ro`) and `./nse_fo_options_3yr` (`/data/options:ro`).
+- **Imported & Verified in PostgreSQL:**
+  - `NSEI_1d.parquet` (`local_parquet`, `1d`): `1,452` rows inserted, `0` rejected.
+  - `nifty_options_3yr_daily.csv` sample (`nse_bhavcopy`, `1d`, `daily_options_eod` policy): `500` rows inserted (`250` CE, `250` PE), `0` rejected.
+  - `/api/v1/market-data/coverage` verified: `501` instruments, `1,952` candles (`2021-01-01` to `2026-11-09`).
+
+*(Live FYERS REST + WebSocket PoC remains pending until `FYERS_CLIENT_ID` and `FYERS_ACCESS_TOKEN` are configured in local `backend/.env`.)*
