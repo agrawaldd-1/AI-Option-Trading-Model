@@ -1,0 +1,13 @@
+{
+  "source": "NSE Official F&O Bhavcopy Archives (nsearchives.nseindia.com)",
+  "granularity": "daily_eod_ohlc_volume_oi",
+  "start_date": "2023-12-18",
+  "end_date": "2026-12-16",
+  "trading_days": 738,
+  "total_contract_rows": 1230237,
+  "unique_expiries": 187,
+  "ce_rows": 609208,
+  "pe_rows": 621029,
+  "parquet_path": "/app/python-engine/data/nse_fo_options_3yr/nifty_options_3yr_daily.parquet",
+  "csv_path": "/app/python-engine/data/nse_fo_options_3yr/nifty_options_3yr_daily.csv"
+}
