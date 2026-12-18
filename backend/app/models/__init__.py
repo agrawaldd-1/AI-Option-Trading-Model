@@ -1,6 +1,14 @@
 """SQLAlchemy ORM models package."""
 
 from app.models.data_quality_report import DataQualityReport
+from app.models.features import (
+    FeatureCheckpoint,
+    FeatureComputationJob,
+    FeatureDefinition,
+    FeatureQualityReport,
+    FeatureSet,
+    MarketFeature,
+)
 from app.models.ingestion_job import IngestionJob
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
@@ -20,4 +28,10 @@ __all__ = [
     "DatasetInventory",
     "IngestionCheckpoint",
     "QuarantinedRecord",
+    "FeatureDefinition",
+    "FeatureSet",
+    "MarketFeature",
+    "FeatureComputationJob",
+    "FeatureCheckpoint",
+    "FeatureQualityReport",
 ]

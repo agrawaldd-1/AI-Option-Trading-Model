@@ -33,6 +33,9 @@ export default function MainLayout({ children }) {
               <NavLink to="/market-data" className={navLinkClass}>
                 Market Data
               </NavLink>
+              <NavLink to="/technical-analysis" className={navLinkClass}>
+                Technical Analysis
+              </NavLink>
             </nav>
           </div>
 

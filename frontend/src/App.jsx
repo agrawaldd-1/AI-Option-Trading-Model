@@ -2,6 +2,7 @@ import { BrowserRouter, Route, Routes } from "react-router-dom";
 import MainLayout from "./layouts/MainLayout";
 import Dashboard from "./pages/Dashboard";
 import MarketData from "./pages/MarketData";
+import TechnicalAnalysis from "./pages/TechnicalAnalysis";
 
 export default function App() {
   return (
@@ -10,6 +11,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/market-data" element={<MarketData />} />
+          <Route path="/technical-analysis" element={<TechnicalAnalysis />} />
         </Routes>
       </MainLayout>
     </BrowserRouter>
