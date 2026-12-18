@@ -1,0 +1,220 @@
+version: "1.0.0"
+feature_version: "1.0.1"
+supported_timeframes: ["5m", "15m", "1h", "1d"]
+gap_policy: "intraday_relaxed"
+session_boundary_policy: "strict_same_session"
+prior_trend_lookback: 5
+confirmation_window: 3
+same_candle_conflict_policy: "INVALIDATED"
+relative_body_lookback: 14
+
+patterns:
+  # --- 8 Bullish Patterns ---
+  HAMMER:
+    enabled: true
+    direction: "BULLISH"
+    required_candles: 1
+    max_body_to_range: 0.35
+    min_lower_wick_to_body: 2.0
+    max_upper_wick_to_range: 0.15
+    require_prior_downtrend: true
+    confirmation_window: 3
+
+  BULLISH_ENGULFING:
+    enabled: true
+    direction: "BULLISH"
+    required_candles: 2
+    engulf_tolerance: 0.0
+    min_body_to_range: 0.45
+    require_prior_downtrend: true
+    confirmation_window: 3
+
+  MORNING_STAR:
+    enabled: true
+    direction: "BULLISH"
+    required_candles: 3
+    min_first_body_to_range: 0.50
+    max_star_body_to_range: 0.30
+    min_recovery_ratio: 0.50
+    require_prior_downtrend: true
+    confirmation_window: 3
+
+  THREE_WHITE_SOLDIERS:
+    enabled: true
+    direction: "BULLISH"
+    required_candles: 3
+    min_body_to_range: 0.55
+    max_upper_wick_to_range: 0.25
+    require_prior_downtrend: false
+    confirmation_window: 3
+
+  PIERCING_LINE:
+    enabled: true
+    direction: "BULLISH"
+    required_candles: 2
+    min_first_body_to_range: 0.50
+    min_penetration_ratio: 0.50
+    require_prior_downtrend: true
+    confirmation_window: 3
+
+  BULLISH_MARUBOZU:
+    enabled: true
+    direction: "BULLISH"
+    required_candles: 1
+    min_body_to_range: 0.85
+    max_upper_wick_to_range: 0.08
+    max_lower_wick_to_range: 0.08
+    min_relative_body: 1.1
+    require_prior_downtrend: false
+    confirmation_window: 3
+
+  TWEEZER_BOTTOM:
+    enabled: true
+    direction: "BULLISH"
+    required_candles: 2
+    low_tolerance_pct: 0.0015
+    min_second_close_location: 0.55
+    require_prior_downtrend: true
+    confirmation_window: 3
+
+  BULLISH_HARAMI:
+    enabled: true
+    direction: "BULLISH"
+    required_candles: 2
+    min_first_body_to_range: 0.50
+    max_second_to_first_body: 0.60
+    require_prior_downtrend: true
+    confirmation_window: 3
+
+  # --- 8 Bearish Patterns ---
+  SHOOTING_STAR:
+    enabled: true
+    direction: "BEARISH"
+    required_candles: 1
+    max_body_to_range: 0.35
+    min_upper_wick_to_body: 2.0
+    max_lower_wick_to_range: 0.15
+    require_prior_uptrend: true
+    confirmation_window: 3
+
+  BEARISH_ENGULFING:
+    enabled: true
+    direction: "BEARISH"
+    required_candles: 2
+    engulf_tolerance: 0.0
+    min_body_to_range: 0.45
+    require_prior_uptrend: true
+    confirmation_window: 3
+
+  EVENING_STAR:
+    enabled: true
+    direction: "BEARISH"
+    required_candles: 3
+    min_first_body_to_range: 0.50
+    max_star_body_to_range: 0.30
+    min_decline_ratio: 0.50
+    require_prior_uptrend: true
+    confirmation_window: 3
+
+  THREE_BLACK_CROWS:
+    enabled: true
+    direction: "BEARISH"
+    required_candles: 3
+    min_body_to_range: 0.55
+    max_lower_wick_to_range: 0.25
+    require_prior_uptrend: false
+    confirmation_window: 3
+
+  DARK_CLOUD_COVER:
+    enabled: true
+    direction: "BEARISH"
+    required_candles: 2
+    min_first_body_to_range: 0.50
+    min_penetration_ratio: 0.50
+    require_prior_uptrend: true
+    confirmation_window: 3
+
+  BEARISH_MARUBOZU:
+    enabled: true
+    direction: "BEARISH"
+    required_candles: 1
+    min_body_to_range: 0.85
+    max_upper_wick_to_range: 0.08
+    max_lower_wick_to_range: 0.08
+    min_relative_body: 1.1
+    require_prior_uptrend: false
+    confirmation_window: 3
+
+  TWEEZER_TOP:
+    enabled: true
+    direction: "BEARISH"
+    required_candles: 2
+    high_tolerance_pct: 0.0015
+    max_second_close_location: 0.45
+    require_prior_uptrend: true
+    confirmation_window: 3
+
+  BEARISH_HARAMI:
+    enabled: true
+    direction: "BEARISH"
+    required_candles: 2
+    min_first_body_to_range: 0.50
+    max_second_to_first_body: 0.60
+    require_prior_uptrend: true
+    confirmation_window: 3
+
+  # --- 7 Neutral / Continuation Patterns ---
+  DOJI:
+    enabled: true
+    direction: "NEUTRAL"
+    required_candles: 1
+    max_body_to_range: 0.10
+    confirmation_window: 3
+
+  DRAGONFLY_DOJI:
+    enabled: true
+    direction: "NEUTRAL"
+    required_candles: 1
+    max_body_to_range: 0.12
+    min_lower_wick_to_range: 0.65
+    max_upper_wick_to_range: 0.15
+    confirmation_window: 3
+
+  GRAVESTONE_DOJI:
+    enabled: true
+    direction: "NEUTRAL"
+    required_candles: 1
+    max_body_to_range: 0.12
+    min_upper_wick_to_range: 0.65
+    max_lower_wick_to_range: 0.15
+    confirmation_window: 3
+
+  SPINNING_TOP:
+    enabled: true
+    direction: "NEUTRAL"
+    required_candles: 1
+    min_body_to_range: 0.10
+    max_body_to_range: 0.35
+    min_upper_wick_to_range: 0.25
+    min_lower_wick_to_range: 0.25
+    confirmation_window: 3
+
+  INSIDE_BAR:
+    enabled: true
+    direction: "NEUTRAL"
+    required_candles: 2
+    confirmation_window: 3
+
+  OUTSIDE_BAR:
+    enabled: true
+    direction: "NEUTRAL"
+    required_candles: 2
+    confirmation_window: 3
+
+  HARAMI_CROSS:
+    enabled: true
+    direction: "NEUTRAL"
+    required_candles: 2
+    min_first_body_to_range: 0.50
+    max_doji_body_to_range: 0.10
+    confirmation_window: 3

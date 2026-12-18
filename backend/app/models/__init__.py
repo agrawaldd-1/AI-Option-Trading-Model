@@ -12,6 +12,13 @@ from app.models.features import (
 from app.models.ingestion_job import IngestionJob
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
+from app.models.patterns import (
+    DetectedPattern,
+    PatternDefinitionModel,
+    PatternDetectionJob,
+    PatternLifecycleEvent,
+    PatternQualityReport,
+)
 from app.models.phase3_data import (
     DatasetInventory,
     IngestionCheckpoint,
@@ -34,4 +41,9 @@ __all__ = [
     "FeatureComputationJob",
     "FeatureCheckpoint",
     "FeatureQualityReport",
+    "PatternDefinitionModel",
+    "DetectedPattern",
+    "PatternLifecycleEvent",
+    "PatternDetectionJob",
+    "PatternQualityReport",
 ]
