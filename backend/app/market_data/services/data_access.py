@@ -1,7 +1,7 @@
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.orm import Session
 
 from app.market_data.services.normalization import ensure_utc
@@ -47,7 +47,6 @@ class HistoricalDataAccessService:
         if end_ts is not None:
             stmt = stmt.where(MarketCandle.timestamp <= ensure_utc(end_ts))
         if as_of_timestamp is not None:
-            # Strict point-in-time boundary: only return candles whose bar has closed by as_of_timestamp
             offset = TIMEFRAME_CLOSE_OFFSET.get(timeframe, timedelta(0))
             cutoff = ensure_utc(as_of_timestamp) - offset
             stmt = stmt.where(MarketCandle.timestamp <= cutoff)
@@ -83,7 +82,15 @@ class HistoricalDataAccessService:
         if tradable_only:
             stmt = stmt.where(MarketCandle.tradability_status == "TRADED")
         if as_of_timestamp is not None:
-            stmt = stmt.where(MarketCandle.timestamp <= ensure_utc(as_of_timestamp))
+            as_of_utc = ensure_utc(as_of_timestamp)
+            bar_close_offset = case(
+                (MarketCandle.timeframe == "1m", timedelta(minutes=1)),
+                (MarketCandle.timeframe == "5m", timedelta(minutes=5)),
+                (MarketCandle.timeframe == "15m", timedelta(minutes=15)),
+                (MarketCandle.timeframe == "1h", timedelta(hours=1)),
+                else_=timedelta(0),
+            )
+            stmt = stmt.where(MarketCandle.timestamp + bar_close_offset <= as_of_utc)
 
         stmt = stmt.order_by(MarketCandle.timestamp.asc()).limit(limit)
         rows = self._db.execute(stmt).all()
@@ -99,6 +106,11 @@ class HistoricalDataAccessService:
                 "high": str(candle.high),
                 "low": str(candle.low),
                 "close": str(candle.close),
+                "settlement_price": (
+                    str(candle.settlement_price)
+                    if candle.settlement_price is not None
+                    else None
+                ),
                 "volume": candle.volume,
                 "open_interest": candle.open_interest,
                 "tradability_status": candle.tradability_status,

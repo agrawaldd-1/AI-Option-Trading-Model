@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import literal_column, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -30,23 +30,6 @@ class CandleRepository:
 
         for start in range(0, len(candles), batch_size):
             chunk = candles[start : start + batch_size]
-            timestamps = [c.timestamp for c in chunk]
-            timeframe = chunk[0].timeframe
-            provider = chunk[0].provider
-
-            existing_ts = set(
-                self._db.execute(
-                    select(MarketCandle.timestamp).where(
-                        MarketCandle.instrument_id == instrument_id,
-                        MarketCandle.timeframe == timeframe,
-                        MarketCandle.provider == provider,
-                        MarketCandle.timestamp.in_(timestamps),
-                    )
-                )
-                .scalars()
-                .all()
-            )
-
             rows = [
                 {
                     "instrument_id": instrument_id,
@@ -56,6 +39,7 @@ class CandleRepository:
                     "high": c.high,
                     "low": c.low,
                     "close": c.close,
+                    "settlement_price": c.settlement_price,
                     "volume": c.volume,
                     "open_interest": c.open_interest,
                     "implied_volatility": c.implied_volatility,
@@ -80,6 +64,7 @@ class CandleRepository:
                     "high": stmt.excluded.high,
                     "low": stmt.excluded.low,
                     "close": stmt.excluded.close,
+                    "settlement_price": stmt.excluded.settlement_price,
                     "volume": stmt.excluded.volume,
                     "open_interest": stmt.excluded.open_interest,
                     "implied_volatility": stmt.excluded.implied_volatility,
@@ -92,14 +77,14 @@ class CandleRepository:
                     "tradability_status": stmt.excluded.tradability_status,
                     "ingested_at": stmt.excluded.ingested_at,
                 },
-            )
-            self._db.execute(stmt)
-            self._db.flush()
+            ).returning(literal_column("(xmax = 0)").label("inserted"))
 
-            upd = sum(1 for c in chunk if c.timestamp in existing_ts)
-            total_updated += upd
-            total_inserted += len(chunk) - upd
+            res_flags = self._db.execute(stmt).scalars().all()
+            ins = sum(1 for flag in res_flags if flag)
+            total_inserted += ins
+            total_updated += len(res_flags) - ins
 
+        self._db.flush()
         return total_inserted, total_updated
 
     def query_candles(

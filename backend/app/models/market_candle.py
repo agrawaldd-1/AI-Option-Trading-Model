@@ -41,6 +41,7 @@ class MarketCandle(Base):
     high: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
     low: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
     close: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    settlement_price: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
     volume: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     open_interest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     implied_volatility: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)

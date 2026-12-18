@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Integer, JSON, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, Index, Integer, JSON, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -35,10 +35,20 @@ class IngestionCheckpoint(Base):
     """Tracks chunked bulk-ingestion checkpoints for resume and safe cancellation."""
 
     __tablename__ = "ingestion_checkpoints"
+    __table_args__ = (
+        Index(
+            "uq_ingestion_checkpoints_active_running",
+            "source_path",
+            "dataset_category",
+            unique=True,
+            postgresql_where=text("status = 'RUNNING'"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     batch_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
     source_path: Mapped[str] = mapped_column(String(256), nullable=False)
+    source_checksum_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     dataset_category: Mapped[str] = mapped_column(String(32), nullable=False)
     total_rows_estimated: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     last_processed_row: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)

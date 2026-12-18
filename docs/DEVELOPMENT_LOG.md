@@ -60,5 +60,10 @@
 ### Summary of Work
 - Added Phase 3 tables (`dataset_inventory`, `ingestion_checkpoints`, `quarantined_records`) and `quality_status` / `tradability_status` on `market_candles` (`d6efed7f8b2e_add_phase_3_tables_and_candle_status_.py`).
 - Fixed Parquet `end_time` alignment (`5m` bar-start shift `-5 min` so `09:20` `end_time` maps to `09:15` start), intra-bar look-ahead leakage (`TIMEFRAME_CLOSE_OFFSET` in `HistoricalDataAccessService.get_candles`), PostgreSQL 65,535 bind-parameter batching in `CandleRepository.upsert_candles`, and `2026-01-15` NSE holiday.
-- Audited all `129` local datasets (`7,041,964` rows), imported NIFTY 50 (`1d`: `1,452`, `5m`: `89,843`), India VIX (`1d`: `1,452`, `5m`: `89,843`), aggregated `15m` (`59,894`) and `1h` (`14,364`), and verified `257,348` total candles in PostgreSQL (`0` duplicates, `0` invalid volume/OI, `0` invalid option contracts).
-- Verified `pytest -v` (`21 passed`) and `vitest --run` (`2 passed`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`).
+- Audited all `129` local datasets (`7,041,964` source rows) and completed **full PostgreSQL import**:
+  - All `128` Parquet files (`NSEI`, `INDIAVIX`, `10` sector indices, `114` NIFTY stocks): `5,811,721` imported (`92,139` `1d` + `5,719,582` `5m`) + `6` quarantined (`invalid_ohlc`) = `5,811,727` exact source rows.
+  - Full `nifty_options_3yr_daily.csv` (`1,230,237` CE/PE daily rows): `1,230,237` imported (`1,229,737` inserted + `500` updated, `0` rejected, `520,004` zero-volume EOD settlement rows preserved with `tradability_status='NO_TRADES'`).
+  - Aggregated `15m` (`59,894`) and `1h` (`16,760`, including `15:15–15:30 IST` session-end partial bars) for `NSE:NIFTY50-INDEX` and `NSE:INDIAVIX`.
+  - Total in PostgreSQL: `35,532` instruments, `7,118,612` candles (`0` duplicate groups, `0` invalid OHLC, `0` invalid volume/OI, `0` invalid option contracts, `0` missing NIFTY sessions across `1d`/`5m`/`15m`/`1h`).
+- Added `settlement_price` column, `source_checksum_sha256` resume verification, `uq_ingestion_checkpoints_active_running` concurrency lock (`6ad2b9acdb50`), missing OI `NULL` preservation, malformed-row quarantine, and point-in-time `as_of_timestamp` candle-close offset across all data access methods.
+- Verified `pytest -v` (`23 passed`) and `vitest --run` (`2 passed`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`).

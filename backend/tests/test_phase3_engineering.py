@@ -92,3 +92,84 @@ def test_point_in_time_get_candles_prevents_intraday_bar_leakage() -> None:
     assert TIMEFRAME_CLOSE_OFFSET["15m"] == timedelta(minutes=15)
     assert TIMEFRAME_CLOSE_OFFSET["1h"] == timedelta(hours=1)
     assert TIMEFRAME_CLOSE_OFFSET["1d"] == timedelta(0)
+
+
+def test_session_end_partial_1h_candle_is_preserved_as_valid() -> None:
+    base_ist = datetime(2025, 11, 27, 15, 15)
+    bars = [
+        MarketCandle(
+            instrument_id=1,
+            timestamp=ensure_utc(base_ist + timedelta(minutes=5 * idx), "Asia/Kolkata"),
+            timeframe="5m",
+            open=Decimal("100"),
+            high=Decimal("105"),
+            low=Decimal("99"),
+            close=Decimal("102"),
+            volume=100,
+            provider="local_parquet",
+        )
+        for idx in range(3)
+    ]
+    agg, incomplete = aggregate_5m_candles(
+        candles_5m=bars,
+        symbol="NSE:NIFTY50-INDEX",
+        target_tf="1h",
+        exclude_incomplete=True,
+        include_session_end_partial_1h=True,
+    )
+    assert incomplete == 0
+    assert len(agg) == 1
+    assert agg[0].source_version == "agg_5m_to_1h_session_end"
+    assert agg[0].quality_status == "VALID"
+
+
+def test_malformed_csv_row_is_quarantined_and_missing_oi_preserved(tmp_path) -> None:
+    from pathlib import Path
+    from sqlalchemy import delete
+    from app.market_data.services.bulk_ingestion import run_resumable_options_csv_import
+    from app.models.instrument import Instrument
+    from app.models.phase3_data import IngestionCheckpoint, QuarantinedRecord
+
+    db = SessionLocal()
+    try:
+        db.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        db.close()
+        pytest.skip("PostgreSQL not reachable")
+
+    csv_file = Path(tmp_path) / "test_opts.csv"
+    csv_file.write_text(
+        "trade_date,symbol,expiry_date,strike_price,option_type,open,high,low,close,settle_price,volume_qty,open_interest,chg_in_oi\n"
+        "2025-11-27,NIFTY_TEST_Q,2025-11-27,24000,CE,10.0,12.0,9.0,11.0,11.5,100,,0\n"
+        "BAD_DATE,NIFTY_TEST_Q,2025-11-27,24000,CE,10.0,12.0,9.0,11.0,11.5,100,500,0\n",
+        encoding="utf-8",
+    )
+
+    ckpt = None
+    try:
+        ckpt = run_resumable_options_csv_import(db, csv_file, chunk_size=10)
+        assert ckpt.status == "COMPLETED"
+        assert ckpt.inserted_rows == 1
+        assert ckpt.rejected_rows == 1
+
+        q_row = db.query(QuarantinedRecord).filter(QuarantinedRecord.batch_id == ckpt.batch_id).first()
+        assert q_row is not None
+        assert q_row.reason == "malformed_csv_row"
+
+        inst = db.query(Instrument).filter(Instrument.underlying == "NIFTY_TEST_Q").first()
+        assert inst is not None
+        candle = db.query(MarketCandle).filter(MarketCandle.instrument_id == inst.id).first()
+        assert candle is not None
+        assert candle.open_interest is None
+        assert candle.close == Decimal("11.000000")
+        assert candle.settlement_price == Decimal("11.500000")
+    finally:
+        if ckpt:
+            db.execute(delete(QuarantinedRecord).where(QuarantinedRecord.batch_id == ckpt.batch_id))
+            db.execute(delete(IngestionCheckpoint).where(IngestionCheckpoint.batch_id == ckpt.batch_id))
+        inst_rows = db.query(Instrument).filter(Instrument.underlying == "NIFTY_TEST_Q").all()
+        for ir in inst_rows:
+            db.execute(delete(MarketCandle).where(MarketCandle.instrument_id == ir.id))
+            db.execute(delete(Instrument).where(Instrument.id == ir.id))
+        db.commit()
+        db.close()

@@ -30,8 +30,8 @@ def run_full_quality_audit(db: Session) -> dict[str, Any]:
     invalid_ohlc_count = db.execute(
         text(
             "SELECT count(*) FROM market_candles "
-            "WHERE (high < low OR high < open OR high < close OR low > open OR low > close "
-            "OR close < 0 OR (open <= 0 AND NOT (volume = 0 AND open = 0 AND high = 0 AND low = 0 AND tradability_status = 'NO_TRADES')))"
+            "WHERE NOT (volume = 0 AND open = 0 AND high = 0 AND low = 0 AND close >= 0 AND tradability_status = 'NO_TRADES') "
+            "AND (high < low OR high < open OR high < close OR low > open OR low > close OR open <= 0 OR close < 0)"
         )
     ).scalar_one()
 

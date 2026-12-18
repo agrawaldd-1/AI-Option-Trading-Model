@@ -18,6 +18,7 @@ class NormalizedCandle(BaseModel):
     high: Decimal
     low: Decimal
     close: Decimal
+    settlement_price: Decimal | None = None
     volume: int = Field(ge=0)
     open_interest: int | None = Field(default=None, ge=0)
     implied_volatility: Decimal | None = None
