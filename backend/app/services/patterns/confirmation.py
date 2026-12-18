@@ -29,7 +29,7 @@ def update_pending_pattern(
     """
     if pattern.confirmation_status != "PENDING_CONFIRMATION":
         return None
-    if bar.timestamp <= pattern.detected_at:
+    if bar.candle_close_time <= pattern.detected_at:
         return None
 
     confirm_hit = False

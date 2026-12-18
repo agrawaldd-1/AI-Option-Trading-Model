@@ -17,8 +17,10 @@ from app.models.patterns import (
     PatternQualityReport,
 )
 from app.repositories.patterns import PatternRepository
+from app.services.patterns.candlestick import *  # noqa: F401, F403 - registers all 23 detectors
 from app.services.patterns.configuration import load_candlestick_config
 from app.services.patterns.historical_replay import run_historical_pattern_replay
+from app.services.patterns.registry import PATTERN_REGISTRY
 
 router = APIRouter(prefix="/patterns", tags=["Candlestick Patterns"])
 
@@ -72,31 +74,27 @@ def _serialize_pattern(
 @router.get("/definitions")
 def get_pattern_definitions(
     direction: str | None = None,
-    db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     cfg = load_candlestick_config()
-    PatternRepository(db).sync_definitions(cfg)
-    stmt = select(PatternDefinitionModel)
-    if direction:
-        stmt = stmt.where(PatternDefinitionModel.direction == direction.upper())
-    rows = list(db.execute(stmt.order_by(PatternDefinitionModel.direction, PatternDefinitionModel.pattern_name)).scalars().all())
+    defs = PATTERN_REGISTRY.list_definitions(direction=direction)
+    items = [
+        {
+            "pattern_name": d["pattern_name"],
+            "pattern_family": d["pattern_family"],
+            "direction": d["direction"],
+            "required_candles": d["required_candles"],
+            "version": d["version"],
+            "description": d["description"],
+            "enabled": cfg.patterns[d["pattern_name"]].enabled if d["pattern_name"] in cfg.patterns else True,
+        }
+        for d in defs
+    ]
     return {
         "version": cfg.version,
         "feature_version": cfg.feature_version,
         "config_hash": cfg.config_hash,
-        "count": len(rows),
-        "items": [
-            {
-                "id": r.id,
-                "pattern_name": r.pattern_name,
-                "pattern_family": r.pattern_family,
-                "direction": r.direction,
-                "required_candles": r.required_candles,
-                "version": r.version,
-                "enabled": r.enabled,
-            }
-            for r in rows
-        ],
+        "count": len(items),
+        "items": items,
     }
 
 
