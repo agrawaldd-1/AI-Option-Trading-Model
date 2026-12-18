@@ -194,3 +194,75 @@ def test_quality_audit_detects_missing_and_multi_cutoff_parity() -> None:
         bad_rep = audit_pattern_quality(bars, "5m", cfg, pats, full_events=events)
         assert bad_rep["unexpected_missing_values"] == 1
         assert bad_rep["quality_audit_status"] == "FAILED"
+
+
+def test_as_of_serialization_hides_future_breakout_direction() -> None:
+    from types import SimpleNamespace
+    from app.api.v1.patterns import _serialize_pattern
+
+    ts = datetime(2025, 11, 27, 4, 0, tzinfo=UTC)
+    fake_row = SimpleNamespace(
+        id=1,
+        instrument_id=1,
+        timeframe="5m",
+        pattern_name="DOJI",
+        direction="NEUTRAL",
+        pattern_version="1.0.0",
+        feature_version="1.0.1",
+        config_hash="abc123",
+        pattern_start_timestamp=ts,
+        pattern_end_timestamp=ts,
+        detected_at=ts + timedelta(minutes=5),
+        available_at=ts + timedelta(minutes=5),
+        pattern_high=105.0,
+        pattern_low=95.0,
+        confirmation_level=105.0,
+        invalidation_level=95.0,
+        context_status="NEUTRAL",
+        confirmation_status="CONFIRMED",
+        breakout_direction="BULLISH",
+        confirmed_at=ts + timedelta(minutes=10),
+        invalidated_at=None,
+        geometry_score=0.9,
+        confidence_probability=None,
+        data_quality="VALID",
+        evidence_json=["test"],
+    )
+    pending_view = _serialize_pattern(fake_row, status_override="PENDING_CONFIRMATION")
+    assert pending_view["confirmation_status"] == "PENDING_CONFIRMATION"
+    assert pending_view["breakout_direction"] is None
+    assert pending_view["confirmed_at"] is None
+
+    confirmed_view = _serialize_pattern(fake_row, status_override="CONFIRMED")
+    assert confirmed_view["breakout_direction"] == "BULLISH"
+    assert confirmed_view["confirmed_at"] is not None
+
+
+def test_exact_candle_durations_and_1h_session_end_exception() -> None:
+    ts = datetime(2025, 11, 27, 9, 15, tzinfo=IST).astimezone(UTC)
+    # 1-minute duration must be rejected for 5m and 15m
+    one_min = CandleBar(ts, ts + timedelta(minutes=1), 100, 105, 95, 102)
+    assert not is_valid_candle_bar(one_min, "5m")
+    assert not is_valid_candle_bar(one_min, "15m")
+
+    # Exact 5m and 15m accepted
+    assert is_valid_candle_bar(CandleBar(ts, ts + timedelta(minutes=5), 100, 105, 95, 102), "5m")
+    assert is_valid_candle_bar(CandleBar(ts, ts + timedelta(minutes=15), 100, 105, 95, 102), "15m")
+
+    # 1h session-end partial 15m candle (15:15-15:30 IST) accepted, arbitrary 15m 1h candle rejected
+    session_end_ts = datetime(2025, 11, 27, 15, 15, tzinfo=IST).astimezone(UTC)
+    assert is_valid_candle_bar(
+        CandleBar(session_end_ts, session_end_ts + timedelta(minutes=15), 100, 105, 95, 102, source_version="agg_5m_to_1h_session_end"),
+        "1h",
+    )
+    assert not is_valid_candle_bar(CandleBar(ts, ts + timedelta(minutes=15), 100, 105, 95, 102), "1h")
+
+
+def test_missing_required_pattern_config_param_raises_validation_error() -> None:
+    cfg = load_candlestick_config()
+    raw = cfg.model_dump()
+    hammer_raw = {k: v for k, v in raw["patterns"]["HAMMER"].items() if k != "max_body_to_range"}
+    bad_cfg = {**raw, "patterns": {**raw["patterns"], "HAMMER": hammer_raw}}
+    with pytest.raises(ValidationError):
+        CandlestickConfig(**bad_cfg)
+

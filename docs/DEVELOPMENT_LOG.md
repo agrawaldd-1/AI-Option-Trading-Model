@@ -92,3 +92,9 @@
   - `15m`: `29,947` candles -> `36,675` detections (`114.08s`, `PASSED`, `0` duplicates, `0` missing values, `prefix_parity_passed=True`).
 - Added SVG pattern markers, confirmation/invalidation levels, and timestamp-aligned chart loading to `PatternAnalysis.jsx` and `CandlestickChart.jsx`.
 - Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS live integration remains deferred, and Phase 6 has not started.
+
+### Technical Backlog (Post-Phase 5)
+- Enforce staleness checks for higher-timeframe (`1h`, `1d`) and India VIX context features in addition to base-timeframe features.
+- Track true dataset-version identity (source dataset checksum/snapshot version) end-to-end in `run_historical_pattern_replay` and `DetectedPattern.dataset_version`.
+- Emit explicit end-of-session `EXPIRED` lifecycle events at NSE market close (`15:30 IST`) even when no subsequent trading day candle is scanned.
+- Expand end-to-end PostgreSQL `as_of_timestamp` API leakage regression tests covering `GET /api/v1/patterns/history`, `/active`, and `/{pattern_id}`.

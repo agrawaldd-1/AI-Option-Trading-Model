@@ -58,6 +58,33 @@ class PatternRuleConfig(BaseModel):
     require_prior_uptrend: bool | None = None
 
 
+REQUIRED_PATTERN_PARAMS: dict[str, tuple[str, ...]] = {
+    "HAMMER": ("max_body_to_range", "min_lower_wick_to_body", "max_upper_wick_to_range"),
+    "BULLISH_ENGULFING": ("engulf_tolerance", "min_body_to_range"),
+    "MORNING_STAR": ("min_first_body_to_range", "max_star_body_to_range", "min_recovery_ratio"),
+    "THREE_WHITE_SOLDIERS": ("min_body_to_range", "max_upper_wick_to_range"),
+    "PIERCING_LINE": ("min_first_body_to_range", "min_penetration_ratio"),
+    "BULLISH_MARUBOZU": ("min_body_to_range", "max_upper_wick_to_range", "max_lower_wick_to_range", "min_relative_body"),
+    "TWEEZER_BOTTOM": ("low_tolerance_pct", "min_second_close_location"),
+    "BULLISH_HARAMI": ("min_first_body_to_range", "max_second_to_first_body"),
+    "SHOOTING_STAR": ("max_body_to_range", "min_upper_wick_to_body", "max_lower_wick_to_range"),
+    "BEARISH_ENGULFING": ("engulf_tolerance", "min_body_to_range"),
+    "EVENING_STAR": ("min_first_body_to_range", "max_star_body_to_range", "min_decline_ratio"),
+    "THREE_BLACK_CROWS": ("min_body_to_range", "max_lower_wick_to_range"),
+    "DARK_CLOUD_COVER": ("min_first_body_to_range", "min_penetration_ratio"),
+    "BEARISH_MARUBOZU": ("min_body_to_range", "max_upper_wick_to_range", "max_lower_wick_to_range", "min_relative_body"),
+    "TWEEZER_TOP": ("high_tolerance_pct", "max_second_close_location"),
+    "BEARISH_HARAMI": ("min_first_body_to_range", "max_second_to_first_body"),
+    "DOJI": ("max_body_to_range",),
+    "DRAGONFLY_DOJI": ("max_body_to_range", "min_lower_wick_to_range", "max_upper_wick_to_range"),
+    "GRAVESTONE_DOJI": ("max_body_to_range", "min_upper_wick_to_range", "max_lower_wick_to_range"),
+    "SPINNING_TOP": ("min_body_to_range", "max_body_to_range", "min_upper_wick_to_range", "min_lower_wick_to_range"),
+    "INSIDE_BAR": (),
+    "OUTSIDE_BAR": (),
+    "HARAMI_CROSS": ("min_first_body_to_range", "max_doji_body_to_range"),
+}
+
+
 class CandlestickConfig(BaseModel):
     model_config = {"extra": "forbid"}
 
@@ -90,6 +117,11 @@ class CandlestickConfig(BaseModel):
                 raise ValueError(
                     f"Pattern {pat_name} required_candles mismatch: config={pat_cfg.required_candles}, registry={defn.required_candles}"
                 )
+            for req_field in REQUIRED_PATTERN_PARAMS.get(pat_name, ()):
+                if getattr(pat_cfg, req_field, None) is None:
+                    raise ValueError(
+                        f"Pattern {pat_name} is missing required configuration parameter: {req_field}"
+                    )
         return self
 
     @property

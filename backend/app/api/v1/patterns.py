@@ -63,7 +63,9 @@ def _serialize_pattern(
         "invalidation_level": float(p.invalidation_level),
         "context_status": p.context_status,
         "confirmation_status": status_override or p.confirmation_status,
-        "breakout_direction": getattr(p, "breakout_direction", None),
+        "breakout_direction": getattr(p, "breakout_direction", None)
+        if (status_override is None or status_override == "CONFIRMED")
+        else None,
         "confirmed_at": p.confirmed_at.isoformat() if (status_override is None or status_override == "CONFIRMED") and p.confirmed_at else None,
         "invalidated_at": p.invalidated_at.isoformat() if (status_override is None or status_override == "INVALIDATED") and p.invalidated_at else None,
         "geometry_score": p.geometry_score,
