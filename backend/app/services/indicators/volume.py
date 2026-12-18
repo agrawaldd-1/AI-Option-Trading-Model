@@ -12,7 +12,7 @@ from app.services.indicators.base import (
 )
 from app.services.indicators.configuration import DEFAULT_VOLUME_CONFIG
 from app.services.indicators.registry import REGISTRY
-from app.services.indicators.validation import has_genuine_volume, validate_ohlcv_dataframe
+from app.services.indicators.validation import validate_ohlcv_dataframe
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -52,23 +52,13 @@ def compute_volume_indicators(
             data=out,
         )
 
-    if not has_genuine_volume(data):
-        for col in VOLUME_DEFINITION.output_fields:
-            out[col] = np.nan
-        return IndicatorResult(
-            indicator_id=VOLUME_DEFINITION.indicator_id,
-            version=VOLUME_DEFINITION.version,
-            data=out,
-            availability={col: False for col in VOLUME_DEFINITION.output_fields},
-            unavailable_reasons={
-                "volume_suite": "Genuine traded volume is unavailable (all zero or null); spot index volume is never fabricated."
-            },
-        )
-
     high = data["high"]
     low = data["low"]
     close = data["close"]
-    vol = data["volume"].fillna(0.0)
+    vol_raw = data["volume"]
+    vol = vol_raw.fillna(0.0)
+    # Strictly causal cumulative volume check: no future-bar look-ahead
+    causal_has_vol = vol.cumsum() > 0
     tp = (high + low + close) / 3.0
 
     # Session VWAP (reset at NSE Asia/Kolkata trading date)
@@ -122,12 +112,24 @@ def compute_volume_indicators(
         np.nan,
     )
 
+    # Mask all rows where causal cumulative volume is 0 (no genuine traded volume up to bar i)
+    for col in out.columns:
+        out[col] = np.where(causal_has_vol, out[col], np.nan)
+
     availability = {col: bool(out[col].notna().any()) for col in out.columns}
+    unavailable_reasons = (
+        {
+            "volume_suite": "Genuine traded volume is unavailable (all zero or null); spot index volume is never fabricated."
+        }
+        if not bool(causal_has_vol.any())
+        else {}
+    )
     return IndicatorResult(
         indicator_id=VOLUME_DEFINITION.indicator_id,
         version=VOLUME_DEFINITION.version,
         data=out,
         availability=availability,
+        unavailable_reasons=unavailable_reasons,
     )
 
 

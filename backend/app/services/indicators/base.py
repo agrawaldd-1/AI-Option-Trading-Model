@@ -49,16 +49,44 @@ def sma_series(series: pd.Series, period: int) -> pd.Series:
     return series.astype(float).rolling(window=period, min_periods=period).mean()
 
 
+def _sma_seeded_recursive(series: pd.Series, period: int, alpha: float) -> pd.Series:
+    """Causal SMA-seeded recursive moving average (exact TA-Lib / Wilder convention)."""
+    vals = series.to_numpy(dtype=float)
+    n = len(vals)
+    out = np.full(n, np.nan, dtype=float)
+    if period <= 0 or n < period:
+        return pd.Series(out, index=series.index, dtype="float64")
+
+    # Find first contiguous window of `period` finite values
+    valid = np.isfinite(vals)
+    seed_idx = -1
+    run = 0
+    for i in range(n):
+        run = run + 1 if valid[i] else 0
+        if run == period:
+            seed_idx = i
+            break
+
+    if seed_idx == -1:
+        return pd.Series(out, index=series.index, dtype="float64")
+
+    out[seed_idx] = float(np.mean(vals[seed_idx - period + 1 : seed_idx + 1]))
+    for i in range(seed_idx + 1, n):
+        if valid[i]:
+            out[i] = alpha * vals[i] + (1.0 - alpha) * out[i - 1]
+        else:
+            out[i] = out[i - 1]
+    return pd.Series(out, index=series.index, dtype="float64")
+
+
 def ema_series(series: pd.Series, period: int) -> pd.Series:
-    """Causal SMA-seeded Exponential Moving Average."""
-    s = series.astype(float)
-    return s.ewm(span=period, adjust=False, min_periods=period).mean()
+    """Causal SMA-seeded Exponential Moving Average (alpha = 2 / (period + 1))."""
+    return _sma_seeded_recursive(series, period, alpha=2.0 / (period + 1.0))
 
 
 def wilder_rma(series: pd.Series, period: int) -> pd.Series:
-    """Causal Wilder's Moving Average (alpha = 1/period, SMA-seeded)."""
-    s = series.astype(float)
-    return s.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
+    """Causal SMA-seeded Wilder's Moving Average (alpha = 1 / period)."""
+    return _sma_seeded_recursive(series, period, alpha=1.0 / float(period))
 
 
 IndicatorFunc = Callable[[pd.DataFrame, dict[str, Any]], IndicatorResult]

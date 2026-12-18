@@ -1,9 +1,10 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from app.market_data.services.normalization import ensure_utc, to_ist
 from app.market_data.services.trading_calendar import find_missing_trading_sessions
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
@@ -102,17 +103,27 @@ def run_full_quality_audit(db: Session) -> dict[str, Any]:
                     end_date=bounds[1].date(),
                 )
                 if tf == "5m":
-                    actual_5m = db.execute(
-                        select(func.count(MarketCandle.id)).where(
+                    ts_rows = db.execute(
+                        select(MarketCandle.timestamp).where(
                             MarketCandle.instrument_id == nifty_inst.id,
                             MarketCandle.timeframe == "5m",
                             MarketCandle.quality_status == "VALID",
                         )
-                    ).scalar_one()
-                    expected_5m = sess["present_sessions"] * 75
-                    sess["actual_5m_bars"] = int(actual_5m)
-                    sess["expected_5m_bars"] = int(expected_5m)
-                    sess["missing_5m_bars_count"] = max(0, int(expected_5m) - int(actual_5m))
+                    ).scalars().all()
+                    actual_set = set(ts_rows)
+                    session_dates = sorted({to_ist(t).date() for t in actual_set})
+                    expected_set: set[datetime] = set()
+                    for d in session_dates:
+                        day_start = datetime(d.year, d.month, d.day, 9, 15)
+                        for b in range(75):
+                            expected_set.add(ensure_utc(day_start + timedelta(minutes=5 * b), "Asia/Kolkata"))
+                    missing_ts = sorted(expected_set - actual_set)
+                    extra_ts = sorted(actual_set - expected_set)
+                    sess["actual_5m_bars"] = len(actual_set)
+                    sess["expected_5m_bars"] = len(expected_set)
+                    sess["missing_5m_bars_count"] = len(missing_ts)
+                    sess["extra_out_of_session_5m_count"] = len(extra_ts)
+                    sess["sample_missing_5m_timestamps"] = [t.isoformat() for t in missing_ts[:10]]
                 session_audit[tf] = sess
 
     inv_files = db.execute(select(func.count(DatasetInventory.id))).scalar_one()

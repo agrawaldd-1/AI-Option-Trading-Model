@@ -5,7 +5,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from sqlalchemy import literal_column, select
+from sqlalchemy import literal_column, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -96,11 +96,27 @@ def run_resumable_options_csv_import(
                 f"Bulk options ingestion already RUNNING for {csv_path.name}."
             ) from exc
     else:
-        ckpt.status = "RUNNING"
-        ckpt.cancel_requested = False
-        ckpt.updated_at = datetime.now(timezone.utc)
+        # Atomic resume lock: only transition to RUNNING if not already RUNNING
+        res = db.execute(
+            update(IngestionCheckpoint)
+            .where(
+                IngestionCheckpoint.batch_id == batch_id,
+                IngestionCheckpoint.status != "RUNNING",
+            )
+            .values(
+                status="RUNNING",
+                cancel_requested=False,
+                updated_at=datetime.now(timezone.utc),
+            )
+        )
+        if res.rowcount == 0:
+            db.rollback()
+            raise ConcurrentIngestionError(
+                f"Batch {batch_id} is already RUNNING or cannot be resumed concurrently."
+            )
         try:
             db.commit()
+            db.refresh(ckpt)
         except IntegrityError as exc:
             db.rollback()
             raise ConcurrentIngestionError(

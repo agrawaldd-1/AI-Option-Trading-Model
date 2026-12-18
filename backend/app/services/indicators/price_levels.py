@@ -91,15 +91,20 @@ def compute_price_levels(
     out["r3"] = out["pdh"] + 2.0 * (p - out["pdl"])
     out["s3"] = out["pdl"] - 2.0 * (out["pdh"] - p)
 
-    # Opening Range High/Low (15m: 09:15-09:30 -> finalized only when bar >= 09:30; 30m: >= 09:45)
-    # Note: candle timestamps are bar-start; the 09:25 5m bar closes at 09:30, so at bar-start >= 09:30 it's complete!
-    or15_mask = (times >= time(9, 15)) & (times < time(9, 30))
-    or30_mask = (times >= time(9, 15)) & (times < time(9, 45))
+    # Opening Range High/Low using lower-timeframe (5m) data if supplied, else current frame
+    # Note: candle timestamps are bar-start; 09:15-09:30 completes at 09:30, 09:15-09:45 completes at 09:45.
+    or_source = validate_ohlcv_dataframe(params["lower_tf_df"]) if (params and isinstance(params.get("lower_tf_df"), pd.DataFrame) and not params["lower_tf_df"].empty) else data
+    or_ts_ist = pd.to_datetime(or_source["timestamp"], utc=True).dt.tz_convert(IST)
+    or_dates = or_ts_ist.dt.date
+    or_times = or_ts_ist.dt.time
 
-    or15_df = data[or15_mask].assign(_d=session_dates[or15_mask]).groupby("_d").agg(
+    or15_mask = (or_times >= time(9, 15)) & (or_times < time(9, 30))
+    or30_mask = (or_times >= time(9, 15)) & (or_times < time(9, 45))
+
+    or15_df = or_source[or15_mask].assign(_d=or_dates[or15_mask]).groupby("_d").agg(
         orh=("high", "max"), orl=("low", "min")
     )
-    or30_df = data[or30_mask].assign(_d=session_dates[or30_mask]).groupby("_d").agg(
+    or30_df = or_source[or30_mask].assign(_d=or_dates[or30_mask]).groupby("_d").agg(
         orh=("high", "max"), orl=("low", "min")
     )
 

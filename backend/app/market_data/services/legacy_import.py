@@ -338,3 +338,68 @@ def import_nse_options_csv_to_db(
     db.commit()
     db.refresh(job)
     return job
+
+
+def reconcile_non_regular_sessions(
+    db: Session,
+    historical_dir: Path = Path("/data/historical"),
+) -> dict[str, Any]:
+    """
+    Targeted reconciliation: mark already-imported non-regular 5m candles
+    (is_regular_session == False) as SUSPICIOUS without reimporting 7M+ rows.
+    """
+    from sqlalchemy import update
+    from app.market_data.services.aggregation import persist_aggregated_timeframe
+    from app.models.market_candle import MarketCandle
+
+    inst_repo = InstrumentRepository(db)
+    targets = [
+        ("NSEI_5m.parquet", "NSE:NIFTY50-INDEX"),
+        ("INDIAVIX_5m.parquet", "NSE:INDIAVIX"),
+    ]
+    summary: dict[str, Any] = {}
+
+    for fname, symbol in targets:
+        p = historical_dir / fname
+        if not p.exists():
+            continue
+        inst = inst_repo.get_by_symbol("local_parquet", symbol)
+        if inst is None:
+            continue
+
+        table = pq.read_table(p)
+        cols = {c.lower(): c for c in table.column_names}
+        if "is_regular_session" not in cols or "end_time" not in cols:
+            continue
+
+        non_reg_ts: list[datetime] = []
+        for row in table.to_pylist():
+            if row[cols["is_regular_session"]] is False:
+                ts = _parse_parquet_ts(row[cols["end_time"]]) - timedelta(minutes=5)
+                non_reg_ts.append(ts)
+
+        updated_rows = 0
+        if non_reg_ts:
+            res = db.execute(
+                update(MarketCandle)
+                .where(
+                    MarketCandle.instrument_id == inst.id,
+                    MarketCandle.timeframe == "5m",
+                    MarketCandle.timestamp.in_(non_reg_ts),
+                    MarketCandle.quality_status != "SUSPICIOUS",
+                )
+                .values(quality_status="SUSPICIOUS")
+            )
+            updated_rows = int(res.rowcount or 0)
+            db.commit()
+
+        agg_15 = persist_aggregated_timeframe(db, inst.id, "15m", exclude_incomplete=True)
+        agg_1h = persist_aggregated_timeframe(db, inst.id, "1h", exclude_incomplete=True)
+        summary[symbol] = {
+            "non_regular_5m_found": len(non_reg_ts),
+            "marked_suspicious": updated_rows,
+            "reagg_15m": agg_15,
+            "reagg_1h": agg_1h,
+        }
+
+    return summary

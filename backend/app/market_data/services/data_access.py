@@ -8,12 +8,15 @@ from app.market_data.services.normalization import ensure_utc
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
 
+# EOD Bhavcopy settlement data is published after market close (~18:00 IST = 15:30 + 2h30m)
+EOD_PUBLICATION_DELAY = timedelta(hours=2, minutes=30)
+
 TIMEFRAME_CLOSE_OFFSET = {
     "1m": timedelta(minutes=1),
     "5m": timedelta(minutes=5),
     "15m": timedelta(minutes=15),
     "1h": timedelta(hours=1),
-    "1d": timedelta(0),  # 1d EOD candles are timestamped at session close (15:30 IST)
+    "1d": timedelta(0),
 }
 
 
@@ -58,6 +61,10 @@ class HistoricalDataAccessService:
                     timedelta(minutes=15),
                 ),
                 (MarketCandle.timeframe == "1h", timedelta(hours=1)),
+                (
+                    (MarketCandle.timeframe == "1d") & (MarketCandle.provider == "nse_bhavcopy"),
+                    EOD_PUBLICATION_DELAY,
+                ),
                 else_=timedelta(0),
             )
             stmt = stmt.where(MarketCandle.timestamp + bar_close_offset <= as_of_utc)
@@ -104,6 +111,10 @@ class HistoricalDataAccessService:
                     timedelta(minutes=15),
                 ),
                 (MarketCandle.timeframe == "1h", timedelta(hours=1)),
+                (
+                    (MarketCandle.timeframe == "1d") & (MarketCandle.provider == "nse_bhavcopy"),
+                    EOD_PUBLICATION_DELAY,
+                ),
                 else_=timedelta(0),
             )
             stmt = stmt.where(MarketCandle.timestamp + bar_close_offset <= as_of_utc)

@@ -16,8 +16,10 @@ from app.models.features import (
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
 from app.repositories.features import FeatureRepository
+from app.services.features.alignment import get_common_date_coverage
 from app.services.features.engine import compute_all_indicators_for_frame
 from app.services.features.quality import evaluate_feature_quality
+from app.market_data.services.normalization import ensure_utc
 
 
 class ConcurrentFeatureJobError(Exception):
@@ -34,6 +36,7 @@ def compute_features_for_instrument(
     feature_set_name: str = "phase4_core_v1",
     feature_version: str = "1.0.0",
     warmup_lookback: int = 250,
+    enforce_common_coverage_with: list[int] | None = None,
 ) -> FeatureComputationJob:
     """
     Compute and persist Phase 4 features for an instrument + timeframe.
@@ -97,6 +100,13 @@ def compute_features_for_instrument(
             )
             .order_by(MarketCandle.timestamp.asc())
         )
+        if enforce_common_coverage_with:
+            c_start, c_end = get_common_date_coverage(
+                db, [instrument_id, *enforce_common_coverage_with], timeframe=timeframe
+            )
+            if c_start and c_end:
+                c_end_dt = ensure_utc(datetime(c_end.year, c_end.month, c_end.day, 23, 59, 59), "Asia/Kolkata")
+                end_ts = min(end_ts, c_end_dt) if end_ts else c_end_dt
         if end_ts is not None:
             stmt = stmt.where(MarketCandle.timestamp <= end_ts)
 
@@ -157,11 +167,42 @@ def compute_features_for_instrument(
             if d is not None
         )
 
+        lower_tf_df = None
+        if timeframe in ("15m", "1h"):
+            rows_5m = list(
+                db.execute(
+                    select(MarketCandle)
+                    .where(
+                        MarketCandle.instrument_id == instrument_id,
+                        MarketCandle.timeframe == "5m",
+                        MarketCandle.quality_status == "VALID",
+                    )
+                    .order_by(MarketCandle.timestamp.asc())
+                )
+                .scalars()
+                .all()
+            )
+            if rows_5m:
+                lower_tf_df = pd.DataFrame(
+                    [
+                        {
+                            "timestamp": r.timestamp,
+                            "open": float(r.open),
+                            "high": float(r.high),
+                            "low": float(r.low),
+                            "close": float(r.close),
+                            "volume": int(r.volume),
+                        }
+                        for r in rows_5m
+                    ]
+                )
+
         features_df, unavailable_groups = compute_all_indicators_for_frame(
             calc_df,
             timeframe=timeframe,
             expiry_dates=expiry_dates,
             contract_expiry=inst.expiry_date,
+            lower_tf_df=lower_tf_df,
         )
 
         write_df = (

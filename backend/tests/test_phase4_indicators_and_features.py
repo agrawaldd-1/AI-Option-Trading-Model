@@ -168,3 +168,28 @@ def test_phase4_api_endpoints(client: TestClient) -> None:
     res = client.get("/api/v1/technical-analysis/indicators")
     assert res.status_code == 200
     assert res.json()["count"] >= 6
+
+
+def test_sma_seeded_ema_and_incremental_parity() -> None:
+    from app.services.indicators.base import ema_series
+
+    s = pd.Series([10.0, 11.0, 12.0, 13.0, 14.0, 15.0])
+    ema3 = ema_series(s, 3)
+    # Seed at idx 2 = mean(10,11,12) = 11.0; idx 3 = 0.5*13 + 0.5*11 = 12.0
+    assert np.isnan(ema3.iloc[0]) and np.isnan(ema3.iloc[1])
+    assert np.isclose(ema3.iloc[2], 11.0)
+    assert np.isclose(ema3.iloc[3], 12.0)
+
+    # Incremental with 250-bar warmup vs full 300-bar computation
+    full_df = _make_sample_5m_df(300, with_volume=False)
+    full_feat, _ = compute_all_indicators_for_frame(full_df, timeframe="5m")
+
+    split_idx = 270
+    slice_start = split_idx - 250
+    inc_df = full_df.iloc[slice_start:].reset_index(drop=True)
+    inc_feat, _ = compute_all_indicators_for_frame(inc_df, timeframe="5m")
+
+    tail_full = full_feat.iloc[split_idx:].reset_index(drop=True)
+    tail_inc = inc_feat.iloc[250:].reset_index(drop=True)
+    for col in ("ema_5", "ema_21", "rsi_14", "atr_14", "macd"):
+        assert np.allclose(tail_full[col].to_numpy(), tail_inc[col].to_numpy(), atol=1e-4, equal_nan=True)

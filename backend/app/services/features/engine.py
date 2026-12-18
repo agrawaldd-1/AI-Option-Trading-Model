@@ -18,6 +18,7 @@ def compute_all_indicators_for_frame(
     timeframe: str,
     expiry_dates: set[date] | None = None,
     contract_expiry: date | None = None,
+    lower_tf_df: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, list[str]]:
     """
     Run all Phase 4 indicator families on a single instrument/timeframe DataFrame.
@@ -35,7 +36,7 @@ def compute_all_indicators_for_frame(
     vol_res = compute_volatility_indicators(base, params={"timeframe": timeframe})
     volm_res = compute_volume_indicators(base)
     struct_res = compute_market_structure(base)
-    levels_res = compute_price_levels(base)
+    levels_res = compute_price_levels(base, params={"lower_tf_df": lower_tf_df})
     ctx_res = compute_contextual_features(
         base,
         params={"expiry_dates": expiry_dates or set(), "contract_expiry": contract_expiry},
