@@ -39,21 +39,15 @@ class PatternRepository:
                     configuration_hash=cfg_hash,
                     enabled=pat_cfg.enabled,
                 )
-                .on_conflict_do_update(
-                    constraint="uq_pattern_def_name_ver",
-                    set_={
-                        "configuration_json": pat_cfg.model_dump(mode="json"),
-                        "configuration_hash": cfg_hash,
-                        "enabled": pat_cfg.enabled,
-                    },
-                )
+                .on_conflict_do_nothing(constraint="uq_pattern_def_name_ver_hash")
             )
             self._db.execute(stmt)
         self._db.commit()
 
         rows = self._db.execute(
             select(PatternDefinitionModel.pattern_name, PatternDefinitionModel.id).where(
-                PatternDefinitionModel.version == config.version
+                PatternDefinitionModel.version == config.version,
+                PatternDefinitionModel.configuration_hash == cfg_hash,
             )
         ).all()
         return {r[0]: r[1] for r in rows}
@@ -84,6 +78,7 @@ class PatternRepository:
                     "pattern_version": p.pattern_version,
                     "feature_version": p.feature_version,
                     "dataset_version": dataset_version,
+                    "config_hash": p.config_hash,
                     "pattern_start_timestamp": p.pattern_start_timestamp,
                     "pattern_end_timestamp": p.pattern_end_timestamp,
                     "detected_at": p.detected_at,
@@ -94,6 +89,7 @@ class PatternRepository:
                     "invalidation_level": Decimal(str(round(p.invalidation_level, 6))),
                     "context_status": p.context_status,
                     "confirmation_status": p.confirmation_status,
+                    "breakout_direction": p.breakout_direction,
                     "confirmed_at": p.confirmed_at,
                     "invalidated_at": p.invalidated_at,
                     "geometry_score": p.geometry_score,
@@ -108,10 +104,11 @@ class PatternRepository:
                 pg_insert(DetectedPattern)
                 .values(rows)
                 .on_conflict_do_update(
-                    constraint="uq_detected_patterns_inst_tf_def_end_ver",
+                    constraint="uq_detected_patterns_inst_tf_def_end_vers",
                     set_={
                         "context_status": pg_insert(DetectedPattern).excluded.context_status,
                         "confirmation_status": pg_insert(DetectedPattern).excluded.confirmation_status,
+                        "breakout_direction": pg_insert(DetectedPattern).excluded.breakout_direction,
                         "confirmed_at": pg_insert(DetectedPattern).excluded.confirmed_at,
                         "invalidated_at": pg_insert(DetectedPattern).excluded.invalidated_at,
                         "geometry_score": pg_insert(DetectedPattern).excluded.geometry_score,

@@ -3,10 +3,25 @@ feature_version: "1.0.1"
 supported_timeframes: ["5m", "15m", "1h", "1d"]
 gap_policy: "intraday_relaxed"
 session_boundary_policy: "strict_same_session"
+confirmation_session_policy: "strict_same_session"
+missing_interval_policy: "expire_on_gap"
 prior_trend_lookback: 5
 confirmation_window: 3
 same_candle_conflict_policy: "INVALIDATED"
 relative_body_lookback: 14
+
+context_thresholds:
+  neutral_adx_max: 20.0
+  bullish_rsi_oversold_max: 40.0
+  bullish_rsi_overbought_min: 75.0
+  bearish_rsi_overbought_min: 60.0
+  bearish_rsi_oversold_max: 25.0
+  level_proximity_pct: 0.003
+  max_feature_staleness_seconds:
+    "5m": 600
+    "15m": 1800
+    "1h": 7200
+    "1d": 172800
 
 patterns:
   # --- 8 Bullish Patterns ---

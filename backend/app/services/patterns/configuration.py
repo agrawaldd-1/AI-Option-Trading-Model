@@ -4,37 +4,93 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, model_validator
+
+import app.services.patterns.candlestick  # noqa: F401
+from app.services.patterns.registry import PATTERN_REGISTRY
+
+
+class ContextThresholdsConfig(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    neutral_adx_max: float = Field(default=20.0, gt=0.0, le=100.0)
+    bullish_rsi_oversold_max: float = Field(default=40.0, ge=0.0, le=100.0)
+    bullish_rsi_overbought_min: float = Field(default=75.0, ge=0.0, le=100.0)
+    bearish_rsi_overbought_min: float = Field(default=60.0, ge=0.0, le=100.0)
+    bearish_rsi_oversold_max: float = Field(default=25.0, ge=0.0, le=100.0)
+    level_proximity_pct: float = Field(default=0.003, gt=0.0, le=0.1)
+    max_feature_staleness_seconds: dict[str, int] = Field(
+        default_factory=lambda: {"5m": 600, "15m": 1800, "1h": 7200, "1d": 172800}
+    )
 
 
 class PatternRuleConfig(BaseModel):
+    model_config = {"extra": "forbid"}
+
     enabled: bool = True
     direction: Literal["BULLISH", "BEARISH", "NEUTRAL"]
     required_candles: int = Field(ge=1, le=5)
     confirmation_window: int = Field(default=3, ge=1, le=20)
-    model_config = {"extra": "allow"}
 
-    @field_validator("*", mode="before")
-    @classmethod
-    def validate_ratios(cls, v: Any, info: Any) -> Any:
-        name = info.field_name or ""
-        if isinstance(v, (int, float)) and ("ratio" in name or "to_range" in name or "tolerance" in name):
-            if v < 0.0 or v > 1.0:
-                raise ValueError(f"{name} must be in [0.0, 1.0], got {v}")
-        return v
+    # Strict pattern-specific optional parameters
+    max_body_to_range: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_body_to_range: float | None = Field(default=None, ge=0.0, le=1.0)
+    max_upper_wick_to_range: float | None = Field(default=None, ge=0.0, le=1.0)
+    max_lower_wick_to_range: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_upper_wick_to_range: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_lower_wick_to_range: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_lower_wick_to_body: float | None = Field(default=None, gt=0.0, le=20.0)
+    min_upper_wick_to_body: float | None = Field(default=None, gt=0.0, le=20.0)
+    min_relative_body: float | None = Field(default=None, gt=0.0, le=20.0)
+    engulf_tolerance: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_first_body_to_range: float | None = Field(default=None, ge=0.0, le=1.0)
+    max_star_body_to_range: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_recovery_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_decline_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_penetration_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    low_tolerance_pct: float | None = Field(default=None, ge=0.0, le=1.0)
+    high_tolerance_pct: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_second_close_location: float | None = Field(default=None, ge=0.0, le=1.0)
+    max_second_close_location: float | None = Field(default=None, ge=0.0, le=1.0)
+    max_second_to_first_body: float | None = Field(default=None, ge=0.0, le=1.0)
+    max_doji_body_to_range: float | None = Field(default=None, ge=0.0, le=1.0)
+    require_prior_downtrend: bool | None = None
+    require_prior_uptrend: bool | None = None
 
 
 class CandlestickConfig(BaseModel):
+    model_config = {"extra": "forbid"}
+
     version: str = "1.0.0"
     feature_version: str = "1.0.1"
     supported_timeframes: list[str] = Field(default_factory=lambda: ["5m", "15m", "1h", "1d"])
     gap_policy: Literal["strict_gap", "intraday_relaxed"] = "intraday_relaxed"
     session_boundary_policy: Literal["strict_same_session", "allow_cross_session"] = "strict_same_session"
+    confirmation_session_policy: Literal["strict_same_session", "allow_cross_session"] = "strict_same_session"
+    missing_interval_policy: Literal["expire_on_gap", "count_elapsed_bars"] = "expire_on_gap"
     prior_trend_lookback: int = Field(default=5, ge=2, le=50)
     confirmation_window: int = Field(default=3, ge=1, le=20)
     same_candle_conflict_policy: Literal["INVALIDATED", "CONFIRMED"] = "INVALIDATED"
     relative_body_lookback: int = Field(default=14, ge=3, le=100)
+    context_thresholds: ContextThresholdsConfig = Field(default_factory=ContextThresholdsConfig)
     patterns: dict[str, PatternRuleConfig]
+
+    @model_validator(mode="after")
+    def validate_patterns_against_registry(self) -> "CandlestickConfig":
+        for pat_name, pat_cfg in self.patterns.items():
+            try:
+                defn = PATTERN_REGISTRY.get_definition(pat_name)
+            except KeyError as exc:
+                raise ValueError(f"Unknown pattern in configuration: {pat_name}") from exc
+            if pat_cfg.direction != defn.direction:
+                raise ValueError(
+                    f"Pattern {pat_name} direction mismatch: config={pat_cfg.direction}, registry={defn.direction}"
+                )
+            if pat_cfg.required_candles != defn.required_candles:
+                raise ValueError(
+                    f"Pattern {pat_name} required_candles mismatch: config={pat_cfg.required_candles}, registry={defn.required_candles}"
+                )
+        return self
 
     @property
     def config_hash(self) -> str:

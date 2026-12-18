@@ -25,6 +25,21 @@ export default function PatternAnalysis() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
+  const TF_MS = { "5m": 300000, "15m": 900000, "1h": 3600000, "1d": 86400000 };
+
+  const alignChartToPattern = async (pat) => {
+    if (!pat?.pattern_end_timestamp) return;
+    try {
+      const endMs = new Date(pat.pattern_end_timestamp).getTime() + 15 * (TF_MS[timeframe] || 300000);
+      const serRes = await fetchTechnicalSeries("NSE:NIFTY50-INDEX", timeframe, 100, {
+        end_ts: new Date(endMs).toISOString(),
+      });
+      setSeries(serRes.items || []);
+    } catch {
+      // Keep existing series if aligned fetch fails
+    }
+  };
+
   const loadAll = async () => {
     setLoading(true);
     setError(null);
@@ -41,10 +56,19 @@ export default function PatternAnalysis() {
       ]);
       const items = histRes.items || [];
       setPatterns(items);
-      setSelected(items[0] || null);
+      const firstPat = items[0] || null;
+      setSelected(firstPat);
       setStats(statRes);
       setQuality(qualRes);
-      setSeries(serRes.items || []);
+      if (firstPat?.pattern_end_timestamp) {
+        const endMs = new Date(firstPat.pattern_end_timestamp).getTime() + 15 * (TF_MS[timeframe] || 300000);
+        const alignedSer = await fetchTechnicalSeries("NSE:NIFTY50-INDEX", timeframe, 100, {
+          end_ts: new Date(endMs).toISOString(),
+        });
+        setSeries(alignedSer.items || serRes.items || []);
+      } else {
+        setSeries(serRes.items || []);
+      }
     } catch (err) {
       setError(err?.message || "Failed to load candlestick pattern data");
     } finally {
@@ -98,7 +122,13 @@ export default function PatternAnalysis() {
       )}
 
       <PatternStatistics stats={stats} quality={quality} />
-      <CandlestickChart series={series} showEma={true} showBands={false} />
+      <CandlestickChart
+        series={series}
+        showEma={true}
+        showBands={false}
+        patterns={patterns}
+        selectedPatternId={selected?.id ?? null}
+      />
       <PatternDetails pattern={selected} />
 
       <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
@@ -125,8 +155,11 @@ export default function PatternAnalysis() {
                 {patterns.map((p) => (
                   <tr
                     key={p.id}
-                    onClick={() => setSelected(p)}
-                    className="cursor-pointer hover:bg-slate-800/40"
+                    onClick={() => {
+                      setSelected(p);
+                      alignChartToPattern(p);
+                    }}
+                    className={`cursor-pointer hover:bg-slate-800/40 ${selected?.id === p.id ? "bg-slate-800/60" : ""}`}
                   >
                     <td className="py-2 pr-4 font-medium">{p.pattern_name}</td>
                     <td className="py-2 pr-4">{p.direction}</td>

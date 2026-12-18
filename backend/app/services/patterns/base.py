@@ -34,6 +34,7 @@ class PatternDetectionResult:
     confirmation_level: float
     invalidation_level: float
     confirmation_status: ConfirmationStatus = "PENDING_CONFIRMATION"
+    breakout_direction: Literal["BULLISH", "BEARISH"] | None = None
     confirmed_at: datetime | None = None
     invalidated_at: datetime | None = None
     context_status: ContextStatus = "UNAVAILABLE"
@@ -42,6 +43,7 @@ class PatternDetectionResult:
     data_quality: str = "VALID"
     evidence: list[str] = field(default_factory=list)
     confirmation_window: int = 3
+    config_hash: str = ""
 
 
 DetectorFunc = Callable[[Any, dict[str, Any]], tuple[bool, float | None, list[str]] | None]

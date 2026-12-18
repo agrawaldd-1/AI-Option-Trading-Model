@@ -5,15 +5,21 @@ from app.services.patterns.geometry import check_prior_trend, compute_candle_geo
 from app.services.patterns.registry import PATTERN_REGISTRY
 
 
+def _prior_trend_evidence(trailing: list[Any], expected: str, lookback: int, required: bool) -> list[str]:
+    ok = check_prior_trend(trailing, expected, lookback)
+    if not required:
+        return [f"prior_trend={expected.lower()}_{'present' if ok else 'absent'} (optional)"]
+    return [
+        f"prior_trend={'SUPPORTIVE' if ok else 'ABSENT'}",
+        f"traditional_qualification={'True' if ok else 'False'}",
+    ]
+
+
 def detect_shooting_star(ctx: dict[str, Any], params: dict[str, Any]) -> tuple[bool, float | None, list[str]]:
     b = ctx["bars"][-1]
     trailing = ctx["trailing"]
     g = compute_candle_geometry(b, trailing)
     if g.candle_range <= 0 or g.real_body <= 0:
-        return False, None, []
-    if params.get("require_prior_uptrend", True) and not check_prior_trend(
-        trailing, "UPTREND", int(ctx.get("prior_trend_lookback", 5))
-    ):
         return False, None, []
 
     max_body = float(params.get("max_body_to_range", 0.35))
@@ -22,9 +28,13 @@ def detect_shooting_star(ctx: dict[str, Any], params: dict[str, Any]) -> tuple[b
 
     if g.body_ratio <= max_body and (g.upper_wick / g.real_body) >= min_uw_body and g.lower_wick_ratio <= max_lw:
         score = round(min(1.0, g.upper_wick_ratio + (1.0 - g.body_ratio) * 0.3), 4)
+        trend_ev = _prior_trend_evidence(
+            trailing, "UPTREND", int(ctx.get("prior_trend_lookback", 5)), bool(params.get("require_prior_uptrend", True))
+        )
         return True, score, [
             f"body_ratio={g.body_ratio:.2f} <= {max_body}",
             f"upper_wick/body={g.upper_wick / g.real_body:.2f} >= {min_uw_body}",
+            *trend_ev,
         ]
     return False, None, []
 
@@ -35,16 +45,16 @@ def detect_bearish_engulfing(ctx: dict[str, Any], params: dict[str, Any]) -> tup
     g1, g2 = compute_candle_geometry(b1), compute_candle_geometry(b2, trailing)
     if g1.direction != "BULLISH" or g2.direction != "BEARISH" or g2.candle_range <= 0:
         return False, None, []
-    if params.get("require_prior_uptrend", True) and not check_prior_trend(
-        trailing, "UPTREND", int(ctx.get("prior_trend_lookback", 5))
-    ):
-        return False, None, []
 
     tol = float(params.get("engulf_tolerance", 0.0)) * g1.real_body
     min_body = float(params.get("min_body_to_range", 0.45))
     if g2.body_ratio >= min_body and b2.open >= (b1.close - tol) and b2.close <= (b1.open + tol) and g2.real_body > g1.real_body:
+        trend_ev = _prior_trend_evidence(
+            trailing, "UPTREND", int(ctx.get("prior_trend_lookback", 5)), bool(params.get("require_prior_uptrend", True))
+        )
         return True, round(min(1.0, g2.body_ratio * 0.8), 4), [
             f"c1_bullish_body={g1.real_body:.2f}, c2_bearish_body={g2.real_body:.2f}",
+            *trend_ev,
         ]
     return False, None, []
 
@@ -57,10 +67,6 @@ def detect_evening_star(ctx: dict[str, Any], params: dict[str, Any]) -> tuple[bo
         return False, None, []
     if g1.candle_range <= 0 or g2.candle_range <= 0 or g3.candle_range <= 0:
         return False, None, []
-    if params.get("require_prior_uptrend", True) and not check_prior_trend(
-        trailing, "UPTREND", int(ctx.get("prior_trend_lookback", 5))
-    ):
-        return False, None, []
 
     min_c1 = float(params.get("min_first_body_to_range", 0.50))
     max_star = float(params.get("max_star_body_to_range", 0.30))
@@ -69,8 +75,12 @@ def detect_evening_star(ctx: dict[str, Any], params: dict[str, Any]) -> tuple[bo
     gap_ok = True if ctx.get("gap_policy", "intraday_relaxed") == "intraday_relaxed" else (min(b2.open, b2.close) > b1.close)
 
     if g1.body_ratio >= min_c1 and g2.body_ratio <= max_star and b3.close <= c1_midpoint and gap_ok:
+        trend_ev = _prior_trend_evidence(
+            trailing, "UPTREND", int(ctx.get("prior_trend_lookback", 5)), bool(params.get("require_prior_uptrend", True))
+        )
         return True, round(min(1.0, (g1.body_ratio + g3.body_ratio) * 0.5), 4), [
             f"c3_close={b3.close:.2f} <= midpoint={c1_midpoint:.2f}",
+            *trend_ev,
         ]
     return False, None, []
 
@@ -95,18 +105,18 @@ def detect_dark_cloud_cover(ctx: dict[str, Any], params: dict[str, Any]) -> tupl
     g1, g2 = compute_candle_geometry(b1), compute_candle_geometry(b2)
     if g1.direction != "BULLISH" or g2.direction != "BEARISH" or g1.candle_range <= 0:
         return False, None, []
-    if params.get("require_prior_uptrend", True) and not check_prior_trend(
-        trailing, "UPTREND", int(ctx.get("prior_trend_lookback", 5))
-    ):
-        return False, None, []
 
     min_c1 = float(params.get("min_first_body_to_range", 0.50))
     min_pen = float(params.get("min_penetration_ratio", 0.50))
     midpoint = b1.close - g1.real_body * min_pen
     open_above = b2.open > b1.high if ctx.get("gap_policy", "intraday_relaxed") == "strict_gap" else b2.open >= b1.close
     if g1.body_ratio >= min_c1 and open_above and b1.open < b2.close <= midpoint:
+        trend_ev = _prior_trend_evidence(
+            trailing, "UPTREND", int(ctx.get("prior_trend_lookback", 5)), bool(params.get("require_prior_uptrend", True))
+        )
         return True, round(min(1.0, g2.body_ratio), 4), [
-            f"c2_close={b2.close:.2f} declined >= {min_pen*100:.0f}% into c1 body"
+            f"c2_close={b2.close:.2f} declined >= {min_pen*100:.0f}% into c1 body",
+            *trend_ev,
         ]
     return False, None, []
 
@@ -133,17 +143,17 @@ def detect_tweezer_top(ctx: dict[str, Any], params: dict[str, Any]) -> tuple[boo
     g1, g2 = compute_candle_geometry(b1), compute_candle_geometry(b2)
     if g1.direction != "BULLISH" or g2.direction != "BEARISH" or b1.high <= 0:
         return False, None, []
-    if params.get("require_prior_uptrend", True) and not check_prior_trend(
-        trailing, "UPTREND", int(ctx.get("prior_trend_lookback", 5))
-    ):
-        return False, None, []
 
     tol_pct = float(params.get("high_tolerance_pct", 0.0015))
     max_cl = float(params.get("max_second_close_location", 0.45))
     high_diff = abs(b1.high - b2.high) / b1.high
     if high_diff <= tol_pct and g2.close_location <= max_cl:
+        trend_ev = _prior_trend_evidence(
+            trailing, "UPTREND", int(ctx.get("prior_trend_lookback", 5)), bool(params.get("require_prior_uptrend", True))
+        )
         return True, round(min(1.0, 1.0 - g2.close_location), 4), [
             f"high_diff_pct={high_diff:.5f} <= {tol_pct}",
+            *trend_ev,
         ]
     return False, None, []
 
@@ -154,17 +164,17 @@ def detect_bearish_harami(ctx: dict[str, Any], params: dict[str, Any]) -> tuple[
     g1, g2 = compute_candle_geometry(b1), compute_candle_geometry(b2)
     if g1.direction != "BULLISH" or g2.direction != "BEARISH" or g1.real_body <= 0:
         return False, None, []
-    if params.get("require_prior_uptrend", True) and not check_prior_trend(
-        trailing, "UPTREND", int(ctx.get("prior_trend_lookback", 5))
-    ):
-        return False, None, []
 
     min_c1 = float(params.get("min_first_body_to_range", 0.50))
     max_ratio = float(params.get("max_second_to_first_body", 0.60))
     contained = b2.open <= b1.close and b2.close >= b1.open
     if g1.body_ratio >= min_c1 and contained and (g2.real_body / g1.real_body) <= max_ratio:
+        trend_ev = _prior_trend_evidence(
+            trailing, "UPTREND", int(ctx.get("prior_trend_lookback", 5)), bool(params.get("require_prior_uptrend", True))
+        )
         return True, round(min(1.0, 1.0 - (g2.real_body / g1.real_body) * 0.5), 4), [
-            f"c2_body={g2.real_body:.2f} contained inside c1_body={g1.real_body:.2f}"
+            f"c2_body={g2.real_body:.2f} contained inside c1_body={g1.real_body:.2f}",
+            *trend_ev,
         ]
     return False, None, []
 

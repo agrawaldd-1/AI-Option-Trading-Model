@@ -5,16 +5,22 @@ from app.services.patterns.geometry import check_prior_trend, compute_candle_geo
 from app.services.patterns.registry import PATTERN_REGISTRY
 
 
+def _prior_trend_evidence(trailing: list[Any], expected: str, lookback: int, required: bool) -> list[str]:
+    ok = check_prior_trend(trailing, expected, lookback)
+    if not required:
+        return [f"prior_trend={expected.lower()}_{'present' if ok else 'absent'} (optional)"]
+    return [
+        f"prior_trend={'SUPPORTIVE' if ok else 'ABSENT'}",
+        f"traditional_qualification={'True' if ok else 'False'}",
+    ]
+
+
 def detect_hammer(ctx: dict[str, Any], params: dict[str, Any]) -> tuple[bool, float | None, list[str]]:
     bars = ctx["bars"]
     trailing = ctx["trailing"]
     b = bars[-1]
     g = compute_candle_geometry(b, trailing)
     if g.candle_range <= 0 or g.real_body <= 0:
-        return False, None, []
-    if params.get("require_prior_downtrend", True) and not check_prior_trend(
-        trailing, "DOWNTREND", int(ctx.get("prior_trend_lookback", 5))
-    ):
         return False, None, []
 
     max_body = float(params.get("max_body_to_range", 0.35))
@@ -23,10 +29,14 @@ def detect_hammer(ctx: dict[str, Any], params: dict[str, Any]) -> tuple[bool, fl
 
     if g.body_ratio <= max_body and (g.lower_wick / g.real_body) >= min_lw_body and g.upper_wick_ratio <= max_uw:
         score = round(min(1.0, (g.lower_wick / g.candle_range) + (1.0 - g.body_ratio) * 0.3), 4)
+        trend_ev = _prior_trend_evidence(
+            trailing, "DOWNTREND", int(ctx.get("prior_trend_lookback", 5)), bool(params.get("require_prior_downtrend", True))
+        )
         return True, score, [
             f"body_ratio={g.body_ratio:.2f} <= {max_body}",
             f"lower_wick/body={g.lower_wick / g.real_body:.2f} >= {min_lw_body}",
             f"upper_wick_ratio={g.upper_wick_ratio:.2f} <= {max_uw}",
+            *trend_ev,
         ]
     return False, None, []
 
@@ -38,18 +48,18 @@ def detect_bullish_engulfing(ctx: dict[str, Any], params: dict[str, Any]) -> tup
     g2 = compute_candle_geometry(b2, trailing)
     if g1.direction != "BEARISH" or g2.direction != "BULLISH" or g2.candle_range <= 0:
         return False, None, []
-    if params.get("require_prior_downtrend", True) and not check_prior_trend(
-        trailing, "DOWNTREND", int(ctx.get("prior_trend_lookback", 5))
-    ):
-        return False, None, []
 
     tol = float(params.get("engulf_tolerance", 0.0)) * g1.real_body
     min_body = float(params.get("min_body_to_range", 0.45))
     if g2.body_ratio >= min_body and b2.open <= (b1.close + tol) and b2.close >= (b1.open - tol) and g2.real_body > g1.real_body:
         score = round(min(1.0, g2.body_ratio * 0.6 + min(g2.real_body / max(g1.real_body, 1e-6), 2.0) * 0.2), 4)
+        trend_ev = _prior_trend_evidence(
+            trailing, "DOWNTREND", int(ctx.get("prior_trend_lookback", 5)), bool(params.get("require_prior_downtrend", True))
+        )
         return True, score, [
             f"c1_bearish_body={g1.real_body:.2f}, c2_bullish_body={g2.real_body:.2f}",
             f"c2_body_ratio={g2.body_ratio:.2f} >= {min_body}",
+            *trend_ev,
         ]
     return False, None, []
 
@@ -62,10 +72,6 @@ def detect_morning_star(ctx: dict[str, Any], params: dict[str, Any]) -> tuple[bo
         return False, None, []
     if g1.candle_range <= 0 or g2.candle_range <= 0 or g3.candle_range <= 0:
         return False, None, []
-    if params.get("require_prior_downtrend", True) and not check_prior_trend(
-        trailing, "DOWNTREND", int(ctx.get("prior_trend_lookback", 5))
-    ):
-        return False, None, []
 
     min_c1 = float(params.get("min_first_body_to_range", 0.50))
     max_star = float(params.get("max_star_body_to_range", 0.30))
@@ -74,10 +80,14 @@ def detect_morning_star(ctx: dict[str, Any], params: dict[str, Any]) -> tuple[bo
     gap_ok = True if ctx.get("gap_policy", "intraday_relaxed") == "intraday_relaxed" else (max(b2.open, b2.close) < b1.close)
 
     if g1.body_ratio >= min_c1 and g2.body_ratio <= max_star and b3.close >= c1_midpoint and gap_ok:
+        trend_ev = _prior_trend_evidence(
+            trailing, "DOWNTREND", int(ctx.get("prior_trend_lookback", 5)), bool(params.get("require_prior_downtrend", True))
+        )
         return True, round(min(1.0, (g1.body_ratio + g3.body_ratio) * 0.5), 4), [
             f"c1_body_ratio={g1.body_ratio:.2f}",
             f"star_body_ratio={g2.body_ratio:.2f}",
             f"c3_close={b3.close:.2f} >= midpoint={c1_midpoint:.2f}",
+            *trend_ev,
         ]
     return False, None, []
 
@@ -102,18 +112,18 @@ def detect_piercing_line(ctx: dict[str, Any], params: dict[str, Any]) -> tuple[b
     g1, g2 = compute_candle_geometry(b1), compute_candle_geometry(b2)
     if g1.direction != "BEARISH" or g2.direction != "BULLISH" or g1.candle_range <= 0:
         return False, None, []
-    if params.get("require_prior_downtrend", True) and not check_prior_trend(
-        trailing, "DOWNTREND", int(ctx.get("prior_trend_lookback", 5))
-    ):
-        return False, None, []
 
     min_c1 = float(params.get("min_first_body_to_range", 0.50))
     min_pen = float(params.get("min_penetration_ratio", 0.50))
     midpoint = b1.close + g1.real_body * min_pen
     open_below = b2.open < b1.low if ctx.get("gap_policy", "intraday_relaxed") == "strict_gap" else b2.open <= b1.close
     if g1.body_ratio >= min_c1 and open_below and midpoint <= b2.close < b1.open:
+        trend_ev = _prior_trend_evidence(
+            trailing, "DOWNTREND", int(ctx.get("prior_trend_lookback", 5)), bool(params.get("require_prior_downtrend", True))
+        )
         return True, round(min(1.0, g2.body_ratio), 4), [
-            f"c2_close={b2.close:.2f} penetrated >= {min_pen*100:.0f}% of c1 body"
+            f"c2_close={b2.close:.2f} penetrated >= {min_pen*100:.0f}% of c1 body",
+            *trend_ev,
         ]
     return False, None, []
 
@@ -143,18 +153,18 @@ def detect_tweezer_bottom(ctx: dict[str, Any], params: dict[str, Any]) -> tuple[
     g1, g2 = compute_candle_geometry(b1), compute_candle_geometry(b2)
     if g1.direction != "BEARISH" or g2.direction != "BULLISH" or b1.low <= 0:
         return False, None, []
-    if params.get("require_prior_downtrend", True) and not check_prior_trend(
-        trailing, "DOWNTREND", int(ctx.get("prior_trend_lookback", 5))
-    ):
-        return False, None, []
 
     tol_pct = float(params.get("low_tolerance_pct", 0.0015))
     min_cl = float(params.get("min_second_close_location", 0.55))
     low_diff = abs(b1.low - b2.low) / b1.low
     if low_diff <= tol_pct and g2.close_location >= min_cl:
+        trend_ev = _prior_trend_evidence(
+            trailing, "DOWNTREND", int(ctx.get("prior_trend_lookback", 5)), bool(params.get("require_prior_downtrend", True))
+        )
         return True, round(min(1.0, g2.close_location), 4), [
             f"low_diff_pct={low_diff:.5f} <= {tol_pct}",
             f"c2_close_location={g2.close_location:.2f}",
+            *trend_ev,
         ]
     return False, None, []
 
@@ -165,17 +175,17 @@ def detect_bullish_harami(ctx: dict[str, Any], params: dict[str, Any]) -> tuple[
     g1, g2 = compute_candle_geometry(b1), compute_candle_geometry(b2)
     if g1.direction != "BEARISH" or g2.direction != "BULLISH" or g1.real_body <= 0:
         return False, None, []
-    if params.get("require_prior_downtrend", True) and not check_prior_trend(
-        trailing, "DOWNTREND", int(ctx.get("prior_trend_lookback", 5))
-    ):
-        return False, None, []
 
     min_c1 = float(params.get("min_first_body_to_range", 0.50))
     max_ratio = float(params.get("max_second_to_first_body", 0.60))
     contained = b2.open >= b1.close and b2.close <= b1.open
     if g1.body_ratio >= min_c1 and contained and (g2.real_body / g1.real_body) <= max_ratio:
+        trend_ev = _prior_trend_evidence(
+            trailing, "DOWNTREND", int(ctx.get("prior_trend_lookback", 5)), bool(params.get("require_prior_downtrend", True))
+        )
         return True, round(min(1.0, 1.0 - (g2.real_body / g1.real_body) * 0.5), 4), [
-            f"c2_body={g2.real_body:.2f} contained inside c1_body={g1.real_body:.2f}"
+            f"c2_body={g2.real_body:.2f} contained inside c1_body={g1.real_body:.2f}",
+            *trend_ev,
         ]
     return False, None, []
 

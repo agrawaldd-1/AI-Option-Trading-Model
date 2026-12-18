@@ -28,7 +28,7 @@ class PatternDefinitionModel(Base):
 
     __tablename__ = "pattern_definitions"
     __table_args__ = (
-        UniqueConstraint("pattern_name", "version", name="uq_pattern_def_name_ver"),
+        UniqueConstraint("pattern_name", "version", "configuration_hash", name="uq_pattern_def_name_ver_hash"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -58,7 +58,9 @@ class DetectedPattern(Base):
             "pattern_definition_id",
             "pattern_end_timestamp",
             "pattern_version",
-            name="uq_detected_patterns_inst_tf_def_end_ver",
+            "feature_version",
+            "dataset_version",
+            name="uq_detected_patterns_inst_tf_def_end_vers",
         ),
         Index("ix_detected_patterns_inst_tf_avail", "instrument_id", "timeframe", "available_at"),
     )
@@ -76,6 +78,7 @@ class DetectedPattern(Base):
     pattern_version: Mapped[str] = mapped_column(String(32), nullable=False)
     feature_version: Mapped[str] = mapped_column(String(32), nullable=False, default="1.0.1")
     dataset_version: Mapped[str] = mapped_column(String(64), nullable=False, default="v1")
+    config_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
 
     pattern_start_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     pattern_end_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
@@ -91,6 +94,7 @@ class DetectedPattern(Base):
     confirmation_status: Mapped[str] = mapped_column(
         String(32), nullable=False, default="PENDING_CONFIRMATION", index=True
     )
+    breakout_direction: Mapped[str | None] = mapped_column(String(16), nullable=True)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     invalidated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     geometry_score: Mapped[float | None] = mapped_column(Float, nullable=True)

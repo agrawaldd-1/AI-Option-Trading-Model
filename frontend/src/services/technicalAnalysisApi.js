@@ -7,9 +7,9 @@ export async function fetchTechnicalSnapshot(symbol, timeframe, asOfTimestamp = 
   return res.data;
 }
 
-export async function fetchTechnicalSeries(symbol, timeframe, limit = 120) {
+export async function fetchTechnicalSeries(symbol, timeframe, limit = 120, extraParams = {}) {
   const res = await apiClient.get("/technical-analysis/series", {
-    params: { symbol, timeframe, limit },
+    params: { symbol, timeframe, limit, ...extraParams },
   });
   return res.data;
 }

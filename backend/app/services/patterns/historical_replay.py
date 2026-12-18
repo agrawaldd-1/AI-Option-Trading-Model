@@ -18,6 +18,7 @@ from app.services.patterns.configuration import CandlestickConfig, load_candlest
 from app.services.patterns.engine import scan_candlestick_patterns
 from app.services.patterns.geometry import CandleBar
 from app.services.patterns.quality import audit_pattern_quality
+from app.services.patterns.validation import is_valid_candle_bar
 
 
 class ConcurrentPatternJobError(Exception):
@@ -29,7 +30,7 @@ class _FeatureLookup:
 
     def __init__(self, rows: list[MarketFeature]) -> None:
         self._avail = [r.available_at for r in rows]
-        self._vals = [r.features_json for r in rows]
+        self._vals = [{**r.features_json, "_available_at": r.available_at} for r in rows]
 
     def get_as_of(self, ts: datetime) -> dict[str, Any] | None:
         idx = bisect_right(self._avail, ts) - 1
@@ -97,7 +98,7 @@ def run_historical_pattern_replay(
             .scalars()
             .all()
         )
-        bars = [
+        raw_bars = [
             CandleBar(
                 timestamp=c.timestamp,
                 candle_close_time=_candle_close_time(c.timestamp, timeframe, c.source_version),
@@ -111,6 +112,8 @@ def run_historical_pattern_replay(
             )
             for c in candle_rows
         ]
+        bars = [b for b in raw_bars if is_valid_candle_bar(b, timeframe)]
+        rejected_candles = len(raw_bars) - len(bars)
 
         # Load Phase 4 v1.0.1 context features strictly by feature_version
         def _load_lookup(iid: int, tf: str) -> _FeatureLookup:
@@ -164,6 +167,9 @@ def run_historical_pattern_replay(
             timeframe=timeframe,
             config=cfg,
             full_patterns=patterns,
+            full_events=events,
+            rejected_candles=rejected_candles,
+            context_provider=_ctx_provider,
         )
         db.add(PatternQualityReport(job_id=job.id, **qual))
 
@@ -175,7 +181,11 @@ def run_historical_pattern_replay(
         job.detected_patterns_count = written
         job.computation_duration = round(elapsed, 4)
         job.peak_memory_mb = round(peak_bytes / (1024 * 1024), 2)
-        job.job_status = "COMPLETED"
+        if qual["quality_audit_status"] != "PASSED":
+            job.job_status = "FAILED"
+            job.error_details = f"Pattern quality audit failed: {qual}"
+        else:
+            job.job_status = "COMPLETED"
         job.completed_at = datetime.now(timezone.utc)
         db.commit()
         db.refresh(job)

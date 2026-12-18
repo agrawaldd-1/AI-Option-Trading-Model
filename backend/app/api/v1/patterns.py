@@ -52,6 +52,7 @@ def _serialize_pattern(
         "direction": p.direction,
         "pattern_version": p.pattern_version,
         "feature_version": p.feature_version,
+        "config_hash": getattr(p, "config_hash", ""),
         "pattern_start_timestamp": p.pattern_start_timestamp.isoformat(),
         "pattern_end_timestamp": p.pattern_end_timestamp.isoformat(),
         "detected_at": p.detected_at.isoformat(),
@@ -62,6 +63,7 @@ def _serialize_pattern(
         "invalidation_level": float(p.invalidation_level),
         "context_status": p.context_status,
         "confirmation_status": status_override or p.confirmation_status,
+        "breakout_direction": getattr(p, "breakout_direction", None),
         "confirmed_at": p.confirmed_at.isoformat() if (status_override is None or status_override == "CONFIRMED") and p.confirmed_at else None,
         "invalidated_at": p.invalidated_at.isoformat() if (status_override is None or status_override == "INVALIDATED") and p.invalidated_at else None,
         "geometry_score": p.geometry_score,
@@ -116,17 +118,18 @@ def get_active_patterns(
     )
     if as_of_timestamp is not None:
         stmt = stmt.where(DetectedPattern.available_at <= as_of_timestamp)
+        rows = list(db.execute(stmt.order_by(DetectedPattern.pattern_end_timestamp.desc())).scalars().all())
     else:
         stmt = stmt.where(DetectedPattern.confirmation_status == "PENDING_CONFIRMATION")
+        rows = list(db.execute(stmt.order_by(DetectedPattern.pattern_end_timestamp.desc()).limit(limit)).scalars().all())
 
-    rows = list(db.execute(stmt.order_by(DetectedPattern.pattern_end_timestamp.desc()).limit(limit)).scalars().all())
     repo = PatternRepository(db)
     status_map = repo.reconstruct_status_as_of(rows, as_of_timestamp)
     items = [
         _serialize_pattern(r, status_override=status_map[r.id])
         for r in rows
         if status_map[r.id] == "PENDING_CONFIRMATION"
-    ]
+    ][:limit]
     return {"symbol": symbol, "timeframe": timeframe, "count": len(items), "items": items}
 
 
@@ -170,15 +173,25 @@ def get_pattern_history(
     if as_of_timestamp:
         stmt = stmt.where(DetectedPattern.available_at <= as_of_timestamp)
 
-    rows = list(
-        db.execute(stmt.order_by(DetectedPattern.pattern_end_timestamp.desc()).limit(limit).offset(offset))
-        .scalars()
-        .all()
-    )
-    status_map = PatternRepository(db).reconstruct_status_as_of(rows, as_of_timestamp)
-    items = [_serialize_pattern(r, status_override=status_map[r.id]) for r in rows]
     if confirmation_status and as_of_timestamp is not None:
-        items = [x for x in items if x["confirmation_status"] == confirmation_status.upper()]
+        # Filter by reconstructed point-in-time status BEFORE applying offset/limit pagination
+        all_rows = list(db.execute(stmt.order_by(DetectedPattern.pattern_end_timestamp.desc())).scalars().all())
+        status_map = PatternRepository(db).reconstruct_status_as_of(all_rows, as_of_timestamp)
+        target_status = confirmation_status.upper()
+        filtered = [
+            _serialize_pattern(r, status_override=status_map[r.id])
+            for r in all_rows
+            if status_map[r.id] == target_status
+        ]
+        items = filtered[offset : offset + limit]
+    else:
+        rows = list(
+            db.execute(stmt.order_by(DetectedPattern.pattern_end_timestamp.desc()).limit(limit).offset(offset))
+            .scalars()
+            .all()
+        )
+        status_map = PatternRepository(db).reconstruct_status_as_of(rows, as_of_timestamp)
+        items = [_serialize_pattern(r, status_override=status_map[r.id]) for r in rows]
     return {"symbol": symbol, "count": len(items), "items": items}
 
 

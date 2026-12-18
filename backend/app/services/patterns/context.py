@@ -1,6 +1,8 @@
+from datetime import datetime
 from typing import Any
 
 from app.services.patterns.base import ContextStatus, PatternDirection
+from app.services.patterns.configuration import ContextThresholdsConfig
 
 
 def evaluate_pattern_context(
@@ -11,13 +13,24 @@ def evaluate_pattern_context(
     htf_1h_features: dict[str, Any] | None = None,
     htf_1d_features: dict[str, Any] | None = None,
     vix_features: dict[str, Any] | None = None,
+    thresholds: ContextThresholdsConfig | None = None,
+    timeframe: str = "5m",
+    as_of_ts: datetime | None = None,
 ) -> tuple[ContextStatus, list[str]]:
     """
-    Evaluate market context using strictly point-in-time Phase 4 v1.0.1 features.
-    Returns (context_status, context_evidence).
+    Evaluate market context using strictly point-in-time Phase 4 v1.0.1 features
+    and versioned thresholds. Rejects stale or unavailable context evidence.
     """
     if not base_features:
         return "UNAVAILABLE", ["context=UNAVAILABLE (Phase 4 features missing)"]
+
+    th = thresholds or ContextThresholdsConfig()
+    feat_avail = base_features.get("_available_at")
+    if as_of_ts is not None and isinstance(feat_avail, datetime):
+        max_stale = th.max_feature_staleness_seconds.get(timeframe, 1800)
+        age_sec = (as_of_ts - feat_avail).total_seconds()
+        if age_sec < 0 or age_sec > max_stale:
+            return "UNAVAILABLE", [f"context=UNAVAILABLE (stale Phase 4 features age={age_sec:.0f}s > {max_stale}s)"]
 
     evidence: list[str] = []
     score = 0
@@ -32,8 +45,8 @@ def evaluate_pattern_context(
     pdh = base_features.get("pdh")
 
     if direction == "NEUTRAL":
-        if adx is not None and float(adx) < 20.0:
-            evidence.append(f"adx_14={float(adx):.1f} < 20 (range/indecision context)")
+        if adx is not None and float(adx) < th.neutral_adx_max:
+            evidence.append(f"adx_14={float(adx):.1f} < {th.neutral_adx_max} (range/indecision context)")
             return "SUPPORTIVE", evidence
         return "NEUTRAL", ["neutral_pattern_context"]
 
@@ -49,18 +62,17 @@ def evaluate_pattern_context(
             score += 1
             evidence.append("1d_ribbon=BULLISH")
 
-        if rsi is not None and float(rsi) <= 40.0:
+        if rsi is not None and float(rsi) <= th.bullish_rsi_oversold_max:
             score += 1
             evidence.append(f"rsi_14={float(rsi):.1f} (oversold/pullback)")
-        elif rsi is not None and float(rsi) >= 75.0:
+        elif rsi is not None and float(rsi) >= th.bullish_rsi_overbought_min:
             score -= 1
             evidence.append(f"rsi_14={float(rsi):.1f} (overbought)")
 
-        # Proximity to support / PDL
         for lvl_name, lvl_val in (("nearest_support", sup), ("pdl", pdl)):
             if lvl_val is not None and pattern_low > 0:
                 dist = abs(pattern_low - float(lvl_val)) / pattern_low
-                if dist <= 0.003:
+                if dist <= th.level_proximity_pct:
                     score += 1
                     evidence.append(f"near_{lvl_name}={float(lvl_val):.2f}")
                     break
@@ -77,17 +89,17 @@ def evaluate_pattern_context(
             score += 1
             evidence.append("1d_ribbon=BEARISH")
 
-        if rsi is not None and float(rsi) >= 60.0:
+        if rsi is not None and float(rsi) >= th.bearish_rsi_overbought_min:
             score += 1
             evidence.append(f"rsi_14={float(rsi):.1f} (overbought/rally)")
-        elif rsi is not None and float(rsi) <= 25.0:
+        elif rsi is not None and float(rsi) <= th.bearish_rsi_oversold_max:
             score -= 1
             evidence.append(f"rsi_14={float(rsi):.1f} (oversold)")
 
         for lvl_name, lvl_val in (("nearest_resistance", res), ("pdh", pdh)):
             if lvl_val is not None and pattern_high > 0:
                 dist = abs(pattern_high - float(lvl_val)) / pattern_high
-                if dist <= 0.003:
+                if dist <= th.level_proximity_pct:
                     score += 1
                     evidence.append(f"near_{lvl_name}={float(lvl_val):.2f}")
                     break

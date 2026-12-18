@@ -37,7 +37,7 @@ def scan_candlestick_patterns(
     rel_lookback = config.relative_body_lookback
 
     for i, bar in enumerate(bars):
-        if not is_valid_candle_bar(bar):
+        if not is_valid_candle_bar(bar, timeframe):
             continue
 
         # 1. Update any pending patterns on this newly closed candle
@@ -48,6 +48,8 @@ def scan_candlestick_patterns(
                 bar=bar,
                 bars_since_detection=i - det_idx,
                 same_candle_conflict_policy=config.same_candle_conflict_policy,
+                confirmation_session_policy=config.confirmation_session_policy,
+                missing_interval_policy=config.missing_interval_policy,
             )
             if ev is not None:
                 events.append(ev)
@@ -64,13 +66,13 @@ def scan_candlestick_patterns(
                 continue
 
             window = bars[i - req_n + 1 : i + 1]
-            if any(not is_valid_candle_bar(b) for b in window):
+            if any(not is_valid_candle_bar(b, timeframe) for b in window):
                 continue
             if not are_consecutive_bars(window, timeframe, config.session_boundary_policy):
                 continue
 
             trailing_start = max(0, (i - req_n + 1) - rel_lookback)
-            trailing = [b for b in bars[trailing_start : i - req_n + 1] if is_valid_candle_bar(b)]
+            trailing = [b for b in bars[trailing_start : i - req_n + 1] if is_valid_candle_bar(b, timeframe)]
 
             detector = PATTERN_REGISTRY.get_detector(pat_name)
             det_ctx = {
@@ -107,6 +109,9 @@ def scan_candlestick_patterns(
                     htf_1h_features=h1_f,
                     htf_1d_features=d1_f,
                     vix_features=vix_f,
+                    thresholds=config.context_thresholds,
+                    timeframe=timeframe,
+                    as_of_ts=bar.candle_close_time,
                 )
 
             defn = PATTERN_REGISTRY.get_definition(pat_name)
@@ -132,6 +137,7 @@ def scan_candlestick_patterns(
                 data_quality="VALID",
                 evidence=[*geom_evidence, *ctx_evidence],
                 confirmation_window=pat_cfg.confirmation_window,
+                config_hash=config.config_hash,
             )
             all_patterns.append(det)
             pending.append((i, det))
