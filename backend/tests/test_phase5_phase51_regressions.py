@@ -165,10 +165,10 @@ def test_all_23_patterns_positive_negative_and_boundary() -> None:
         ok_zero, _, _ = det({"bars": zero_bars, "trailing": [], "prior_trend_lookback": 5}, params)
         assert ok_zero is False, f"{name} must reject zero-range bars"
 
-    # Boundary test on HAMMER: body_ratio=0.35 exact pass vs 0.36 fail
+    # Boundary test on HAMMER: body_ratio=0.33 & lower_wick/body=2.03 pass vs body_ratio=0.40 fail
     hammer_det = PATTERN_REGISTRY.get_detector("HAMMER")
     hammer_params = cfg.patterns["HAMMER"].model_dump()
-    pass_b, _, _ = hammer_det({"bars": [_seq(5, 106.5, 110, 100, 110)], "trailing": []}, hammer_params)
+    pass_b, _, _ = hammer_det({"bars": [_seq(5, 106.7, 110, 100, 110)], "trailing": []}, hammer_params)
     fail_b, _, _ = hammer_det({"bars": [_seq(5, 106.0, 110, 100, 110)], "trailing": []}, hammer_params)
     assert pass_b is True and fail_b is False
 

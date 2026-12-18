@@ -1,5 +1,5 @@
+import resource
 import time
-import tracemalloc
 import uuid
 from bisect import bisect_right
 from datetime import datetime, timedelta, timezone
@@ -28,13 +28,17 @@ class ConcurrentPatternJobError(Exception):
 class _FeatureLookup:
     """Point-in-time O(log N) backward lookup by available_at."""
 
-    def __init__(self, rows: list[MarketFeature]) -> None:
-        self._avail = [r.available_at for r in rows]
-        self._vals = [{**r.features_json, "_available_at": r.available_at} for r in rows]
+    def __init__(self, rows: list[tuple[datetime, dict[str, Any]]]) -> None:
+        self._avail = [r[0] for r in rows]
+        self._vals = [r[1] for r in rows]
 
-    def get_as_of(self, ts: datetime) -> dict[str, Any] | None:
+    def get_as_of(self, ts: datetime, max_stale_seconds: int | None = None) -> dict[str, Any] | None:
         idx = bisect_right(self._avail, ts) - 1
-        return self._vals[idx] if idx >= 0 else None
+        if idx < 0:
+            return None
+        if max_stale_seconds is not None and (ts - self._avail[idx]).total_seconds() > max_stale_seconds:
+            return None
+        return self._vals[idx]
 
 
 def _candle_close_time(ts: datetime, tf: str, source_version: str) -> datetime:
@@ -81,7 +85,6 @@ def run_historical_pattern_replay(
             f"Pattern replay already RUNNING for instrument={instrument_id}, timeframe={timeframe}."
         ) from exc
 
-    tracemalloc.start()
     t0 = time.perf_counter()
 
     try:
@@ -115,11 +118,11 @@ def run_historical_pattern_replay(
         bars = [b for b in raw_bars if is_valid_candle_bar(b, timeframe)]
         rejected_candles = len(raw_bars) - len(bars)
 
-        # Load Phase 4 v1.0.1 context features strictly by feature_version
+        # Load Phase 4 v1.0.1 context features strictly by feature_version (lightweight tuple projection)
         def _load_lookup(iid: int, tf: str) -> _FeatureLookup:
             feats = list(
                 db.execute(
-                    select(MarketFeature)
+                    select(MarketFeature.available_at, MarketFeature.features_json)
                     .where(
                         MarketFeature.instrument_id == iid,
                         MarketFeature.timeframe == tf,
@@ -127,20 +130,20 @@ def run_historical_pattern_replay(
                     )
                     .order_by(MarketFeature.available_at.asc())
                 )
-                .scalars()
                 .all()
             )
-            return _FeatureLookup(feats)
+            return _FeatureLookup([(r[0], r[1]) for r in feats])
 
         base_lk = _load_lookup(instrument_id, timeframe)
         h1_lk = _load_lookup(instrument_id, "1h")
         d1_lk = _load_lookup(instrument_id, "1d")
         vix_inst = db.execute(select(Instrument).where(Instrument.symbol == "NSE:INDIAVIX").limit(1)).scalar_one_or_none()
         vix_lk = _load_lookup(vix_inst.id, timeframe) if vix_inst else None
+        max_stale = cfg.context_thresholds.max_feature_staleness_seconds.get(timeframe, 1800)
 
         def _ctx_provider(avail_ts: datetime) -> tuple[Any, Any, Any, Any]:
             return (
-                base_lk.get_as_of(avail_ts),
+                base_lk.get_as_of(avail_ts, max_stale_seconds=max_stale),
                 h1_lk.get_as_of(avail_ts),
                 d1_lk.get_as_of(avail_ts),
                 vix_lk.get_as_of(avail_ts) if vix_lk else None,
@@ -174,13 +177,12 @@ def run_historical_pattern_replay(
         db.add(PatternQualityReport(job_id=job.id, **qual))
 
         elapsed = max(time.perf_counter() - t0, 1e-6)
-        _, peak_bytes = tracemalloc.get_traced_memory()
-        tracemalloc.stop()
+        peak_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2)
 
         job.processed_candles = len(bars)
         job.detected_patterns_count = written
         job.computation_duration = round(elapsed, 4)
-        job.peak_memory_mb = round(peak_bytes / (1024 * 1024), 2)
+        job.peak_memory_mb = peak_mb
         if qual["quality_audit_status"] != "PASSED":
             job.job_status = "FAILED"
             job.error_details = f"Pattern quality audit failed: {qual}"
@@ -191,8 +193,6 @@ def run_historical_pattern_replay(
         db.refresh(job)
         return job
     except Exception as exc:
-        if tracemalloc.is_tracing():
-            tracemalloc.stop()
         db.rollback()
         persisted = db.get(PatternDetectionJob, job.id)
         if persisted:

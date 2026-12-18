@@ -35,6 +35,12 @@ def scan_candlestick_patterns(
     events: list[LifecycleEventRecord] = []
 
     rel_lookback = config.relative_body_lookback
+    enabled_patterns = [
+        (pat_name, pat_cfg, pat_cfg.model_dump(), PATTERN_REGISTRY.get_detector(pat_name), PATTERN_REGISTRY.get_definition(pat_name))
+        for pat_name, pat_cfg in config.patterns.items()
+        if pat_cfg.enabled
+    ]
+    cfg_hash = config.config_hash
 
     for i, bar in enumerate(bars):
         if not is_valid_candle_bar(bar, timeframe):
@@ -58,9 +64,7 @@ def scan_candlestick_patterns(
         pending = still_pending
 
         # 2. Check all enabled pattern detectors on trailing window ending at bar i
-        for pat_name, pat_cfg in config.patterns.items():
-            if not pat_cfg.enabled:
-                continue
+        for pat_name, pat_cfg, pat_params, detector, defn in enabled_patterns:
             req_n = pat_cfg.required_candles
             if i + 1 < req_n:
                 continue
@@ -74,7 +78,6 @@ def scan_candlestick_patterns(
             trailing_start = max(0, (i - req_n + 1) - rel_lookback)
             trailing = [b for b in bars[trailing_start : i - req_n + 1] if is_valid_candle_bar(b, timeframe)]
 
-            detector = PATTERN_REGISTRY.get_detector(pat_name)
             det_ctx = {
                 "bars": window,
                 "trailing": trailing,
@@ -82,7 +85,7 @@ def scan_candlestick_patterns(
                 "gap_policy": config.gap_policy,
                 "prior_trend_lookback": config.prior_trend_lookback,
             }
-            res = detector(det_ctx, pat_cfg.model_dump())
+            res = detector(det_ctx, pat_params)
             if not res or not res[0]:
                 continue
 
@@ -114,7 +117,6 @@ def scan_candlestick_patterns(
                     as_of_ts=bar.candle_close_time,
                 )
 
-            defn = PATTERN_REGISTRY.get_definition(pat_name)
             det = PatternDetectionResult(
                 instrument=instrument,
                 pattern_name=pat_name,
@@ -137,7 +139,7 @@ def scan_candlestick_patterns(
                 data_quality="VALID",
                 evidence=[*geom_evidence, *ctx_evidence],
                 confirmation_window=pat_cfg.confirmation_window,
-                config_hash=config.config_hash,
+                config_hash=cfg_hash,
             )
             all_patterns.append(det)
             pending.append((i, det))

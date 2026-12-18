@@ -81,3 +81,14 @@
 - Computed `259,108` historical feature rows across **NIFTY 50** & **India VIX** (`1d`, `1h`, `15m`, `5m`) with `0` infinities and `leakage_check_passed: true`.
 - Recomputed all `259,108` rows under `feature_version="1.0.1"` with exact full-history incremental parity, real `verify_no_lookahead_leakage` checks, 5m-backed complete `OR15`/`OR30` (`candle_close_time`), causal `vol.cumsum() > 0` masking, and `EOD_PUBLICATION_DELAY` (`18:00 IST`) regression coverage.
 - Verified `pytest -v` (`31 passed`), `vitest --run` (`3 passed`), and `vite build` (`4.25s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), and Phase 5 has not started.
+
+
+## Phase 5 & 5.1 — Candlestick Pattern Recognition Engine (Offline)
+- Implemented 23 deterministic candlestick pattern detectors (8 bullish, 8 bearish, 7 neutral) in `backend/app/services/patterns/` with strict YAML configuration (`configs/patterns/candlestick.yaml` `v1.0.0`) and Phase 4 `v1.0.1` context integration.
+- Completed Phase 5.1 hardening: finite/timezone-aware candle validation, strict `extra="forbid"` YAML & registry validation, intraday session-boundary & missing-interval expiration policies, neutral breakout direction tracking, geometry vs. prior-trend separation, versioned context thresholds + staleness rejection, multi-cutoff quality audit + failure propagation, version-isolated DB uniqueness constraints, and pre-pagination `as_of_timestamp` filtering.
+- Added Alembic migration `fcdc8afb4e13` (`pattern_definitions`, `detected_patterns`, `pattern_lifecycle_events`, `pattern_detection_jobs`, `pattern_quality_reports`).
+- Executed NIFTY 50 (`NSE:NIFTY50-INDEX`) historical replay:
+  - `5m`: `89,775` candles -> `112,821` detections (`307.62s`, `PASSED`, `0` duplicates, `0` missing values, `prefix_parity_passed=True`).
+  - `15m`: `29,947` candles -> `36,675` detections (`114.08s`, `PASSED`, `0` duplicates, `0` missing values, `prefix_parity_passed=True`).
+- Added SVG pattern markers, confirmation/invalidation levels, and timestamp-aligned chart loading to `PatternAnalysis.jsx` and `CandlestickChart.jsx`.
+- Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS live integration remains deferred, and Phase 6 has not started.
