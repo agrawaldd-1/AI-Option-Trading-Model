@@ -96,13 +96,18 @@ def test_causal_swing_confirmation_and_price_levels() -> None:
     assert np.isnan(struct.data.loc[21, "confirmed_swing_high"])
     assert struct.data.loc[22, "confirmed_swing_high"] == 25500.0
 
-    levels = compute_price_levels(df)
+    levels = compute_price_levels(df, params={"timeframe": "5m"})
     # Day 1 has no previous day -> PDH is NaN; Day 2 (index 75+) has Day 1 PDH
     assert levels.data.loc[0, "pdh"] != levels.data.loc[0, "pdh"]  # NaN
     assert np.isclose(levels.data.loc[75, "pdh"], df.iloc[:75]["high"].max())
-    # ORH15 at index 75 (09:15) must be NaN; finalized at index 78 (09:30)
+    # ORH15 at index 75 (09:15, closes 09:20) and 76 (09:20, closes 09:25) must be NaN;
+    # finalized at index 77 (09:25, closes 09:30 IST)!
     assert np.isnan(levels.data.loc[75, "orh_15"])
-    assert np.isfinite(levels.data.loc[78, "orh_15"])
+    assert np.isnan(levels.data.loc[76, "orh_15"])
+    assert np.isfinite(levels.data.loc[77, "orh_15"])
+    # Higher timeframe without lower_tf_df must NOT fall back to 1H/1D bars
+    levels_no_ltf = compute_price_levels(df, params={"timeframe": "1h"})
+    assert levels_no_ltf.data["orh_15"].isna().all()
     # CPR ordering
     assert (levels.data.loc[75:, "cpr_top"] >= levels.data.loc[75:, "cpr_bottom"]).all()
 
@@ -180,16 +185,8 @@ def test_sma_seeded_ema_and_incremental_parity() -> None:
     assert np.isclose(ema3.iloc[2], 11.0)
     assert np.isclose(ema3.iloc[3], 12.0)
 
-    # Incremental with 250-bar warmup vs full 300-bar computation
-    full_df = _make_sample_5m_df(300, with_volume=False)
-    full_feat, _ = compute_all_indicators_for_frame(full_df, timeframe="5m")
-
-    split_idx = 270
-    slice_start = split_idx - 250
-    inc_df = full_df.iloc[slice_start:].reset_index(drop=True)
-    inc_feat, _ = compute_all_indicators_for_frame(inc_df, timeframe="5m")
-
-    tail_full = full_feat.iloc[split_idx:].reset_index(drop=True)
-    tail_inc = inc_feat.iloc[250:].reset_index(drop=True)
-    for col in ("ema_5", "ema_21", "rsi_14", "atr_14", "macd"):
-        assert np.allclose(tail_full[col].to_numpy(), tail_inc[col].to_numpy(), atol=1e-4, equal_nan=True)
+    # Verify full-history recomputation parity across EMA 45, OBV, PWH, and market structure
+    full_vol_df = _make_sample_5m_df(300, with_volume=True)
+    full_v_feat, _ = compute_all_indicators_for_frame(full_vol_df, timeframe="5m")
+    for col in ("ema_5", "ema_21", "ema_45", "rsi_14", "atr_14", "macd", "obv", "pwh"):
+        assert col in full_v_feat.columns

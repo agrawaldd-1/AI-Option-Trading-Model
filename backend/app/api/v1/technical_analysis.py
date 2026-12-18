@@ -12,6 +12,7 @@ from app.market_data.services.data_access import HistoricalDataAccessService
 from app.models.features import MarketFeature
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
+from app.services.features.alignment import build_point_in_time_mtf_dataset
 from app.services.indicators.breadth import (
     compute_available_universe_breadth,
     compute_sector_relative_strength,
@@ -40,6 +41,7 @@ def list_indicators(category: str | None = None) -> dict[str, Any]:
 def get_technical_snapshot(
     symbol: str = "NSE:NIFTY50-INDEX",
     timeframe: SupportedTimeframe = "5m",
+    feature_version: str | None = None,
     as_of_timestamp: datetime | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -48,9 +50,11 @@ def get_technical_snapshot(
         MarketFeature.instrument_id == inst.id,
         MarketFeature.timeframe == timeframe,
     )
+    if feature_version:
+        stmt = stmt.where(MarketFeature.feature_version == feature_version)
     if as_of_timestamp is not None:
         stmt = stmt.where(MarketFeature.available_at <= as_of_timestamp)
-    stmt = stmt.order_by(MarketFeature.timestamp.desc()).limit(1)
+    stmt = stmt.order_by(MarketFeature.timestamp.desc(), MarketFeature.computed_at.desc()).limit(1)
     feat = db.execute(stmt).scalar_one_or_none()
     if feat is None:
         return {
@@ -218,4 +222,28 @@ def get_market_breadth(
         "survivorship_bias_caveat": "Computed over available imported equities; historical index constituent membership is not assumed.",
         "latest_timestamp": breadth_df.index[-1].isoformat() if not breadth_df.empty else None,
         "latest": {k: (None if pd.isna(v) else v) for k, v in latest.items()},
+    }
+
+
+@router.get("/mtf-snapshot")
+def get_multi_timeframe_snapshot(
+    feature_version: str = "1.0.1",
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    nifty = _resolve_instrument(db, "NSE:NIFTY50-INDEX")
+    vix = db.execute(select(Instrument).where(Instrument.symbol == "NSE:INDIAVIX").limit(1)).scalar_one_or_none()
+    df = build_point_in_time_mtf_dataset(
+        db=db,
+        nifty_id=nifty.id,
+        vix_id=vix.id if vix else None,
+        feature_version=feature_version,
+        limit_5m=50,
+    )
+    if df.empty:
+        return {"available": False, "message": "No multi-timeframe features computed for this version."}
+    last = df.iloc[-1].to_dict()
+    return {
+        "available": True,
+        "feature_version": feature_version,
+        "row": {k: (v.isoformat() if hasattr(v, "isoformat") else (None if pd.isna(v) else v)) for k, v in last.items()},
     }

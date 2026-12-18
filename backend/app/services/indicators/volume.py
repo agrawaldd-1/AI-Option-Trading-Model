@@ -56,9 +56,10 @@ def compute_volume_indicators(
     low = data["low"]
     close = data["close"]
     vol_raw = data["volume"]
+    missing_vol_mask = vol_raw.isna()
     vol = vol_raw.fillna(0.0)
-    # Strictly causal cumulative volume check: no future-bar look-ahead
-    causal_has_vol = vol.cumsum() > 0
+    # Strictly causal cumulative volume check: no future-bar look-ahead; missing volume != zero volume
+    causal_has_vol = (~missing_vol_mask) & (vol.cumsum() > 0)
     tp = (high + low + close) / 3.0
 
     # Session VWAP (reset at NSE Asia/Kolkata trading date)

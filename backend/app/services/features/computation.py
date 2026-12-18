@@ -1,13 +1,14 @@
 import time
 import tracemalloc
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.market_data.services.normalization import ensure_utc
 from app.models.features import (
     FeatureCheckpoint,
     FeatureComputationJob,
@@ -18,12 +19,33 @@ from app.models.market_candle import MarketCandle
 from app.repositories.features import FeatureRepository
 from app.services.features.alignment import get_common_date_coverage
 from app.services.features.engine import compute_all_indicators_for_frame
-from app.services.features.quality import evaluate_feature_quality
-from app.market_data.services.normalization import ensure_utc
+from app.services.features.quality import (
+    evaluate_feature_quality,
+    verify_no_lookahead_leakage,
+)
 
 
 class ConcurrentFeatureJobError(Exception):
     """Raised when an identical feature computation job is already running."""
+
+
+def recover_stale_feature_jobs(db: Session, max_age_minutes: int = 30) -> int:
+    """Mark stale RUNNING feature jobs older than max_age_minutes as FAILED."""
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)
+    res = db.execute(
+        update(FeatureComputationJob)
+        .where(
+            FeatureComputationJob.status == "RUNNING",
+            FeatureComputationJob.started_at < cutoff,
+        )
+        .values(
+            status="FAILED",
+            error_message=f"Recovered stale RUNNING feature job older than {max_age_minutes}m",
+            completed_at=datetime.now(timezone.utc),
+        )
+    )
+    db.commit()
+    return int(res.rowcount or 0)
 
 
 def compute_features_for_instrument(
@@ -34,14 +56,13 @@ def compute_features_for_instrument(
     start_ts: datetime | None = None,
     end_ts: datetime | None = None,
     feature_set_name: str = "phase4_core_v1",
-    feature_version: str = "1.0.0",
-    warmup_lookback: int = 250,
+    feature_version: str = "1.0.1",
     enforce_common_coverage_with: list[int] | None = None,
 ) -> FeatureComputationJob:
     """
     Compute and persist Phase 4 features for an instrument + timeframe.
-    In 'incremental' or 'date_range' mode, fetches `warmup_lookback` prior candles
-    so recursive indicators (EMA, Wilder ATR/RSI/ADX, Supertrend) match full computation.
+    Always computes over full history up to end_ts so recursive indicators (EMA, Wilder,
+    OBV, PWH/PWL, market structure) match 100% identically in incremental/date_range modes.
     """
     inst = db.get(Instrument, instrument_id)
     if inst is None:
@@ -69,7 +90,7 @@ def compute_features_for_instrument(
     except IntegrityError as exc:
         db.rollback()
         raise ConcurrentFeatureJobError(
-            f"Feature computation already RUNNING for instrument={instrument_id}, timeframe={timeframe}."
+            f"Feature computation already RUNNING for instrument={instrument_id}, timeframe={timeframe}, version={feature_version}."
         ) from exc
 
     tracemalloc.start()
@@ -80,9 +101,11 @@ def compute_features_for_instrument(
         if mode == "incremental":
             prev_ckpt = db.execute(
                 select(FeatureCheckpoint)
+                .join(FeatureComputationJob, FeatureCheckpoint.job_id == FeatureComputationJob.id)
                 .where(
                     FeatureCheckpoint.instrument_id == instrument_id,
                     FeatureCheckpoint.timeframe == timeframe,
+                    FeatureComputationJob.feature_version == feature_version,
                 )
                 .order_by(FeatureCheckpoint.id.desc())
                 .limit(1)
@@ -90,7 +113,6 @@ def compute_features_for_instrument(
             if prev_ckpt and prev_ckpt.last_timestamp:
                 last_ckpt_ts = prev_ckpt.last_timestamp
 
-        # Load candles in chronological order
         stmt = (
             select(MarketCandle)
             .where(
@@ -104,9 +126,14 @@ def compute_features_for_instrument(
             c_start, c_end = get_common_date_coverage(
                 db, [instrument_id, *enforce_common_coverage_with], timeframe=timeframe
             )
-            if c_start and c_end:
-                c_end_dt = ensure_utc(datetime(c_end.year, c_end.month, c_end.day, 23, 59, 59), "Asia/Kolkata")
-                end_ts = min(end_ts, c_end_dt) if end_ts else c_end_dt
+            if c_start is None or c_end is None:
+                raise ValueError("No overlapping date coverage across specified instruments.")
+            c_start_dt = ensure_utc(datetime(c_start.year, c_start.month, c_start.day, 0, 0, 0), "Asia/Kolkata")
+            c_end_dt = ensure_utc(datetime(c_end.year, c_end.month, c_end.day, 23, 59, 59), "Asia/Kolkata")
+            start_ts = max(start_ts, c_start_dt) if start_ts else c_start_dt
+            end_ts = min(end_ts, c_end_dt) if end_ts else c_end_dt
+            stmt = stmt.where(MarketCandle.timestamp >= c_start_dt)
+
         if end_ts is not None:
             stmt = stmt.where(MarketCandle.timestamp <= end_ts)
 
@@ -118,7 +145,7 @@ def compute_features_for_instrument(
             tracemalloc.stop()
             return job
 
-        raw_df = pd.DataFrame(
+        calc_df = pd.DataFrame(
             [
                 {
                     "timestamp": c.timestamp,
@@ -135,37 +162,28 @@ def compute_features_for_instrument(
             ]
         )
 
-        # In incremental/date_range mode, keep prior warmup context for exact recursive parity
-        filter_after = last_ckpt_ts if mode == "incremental" else start_ts
-        if filter_after is not None:
-            idx_after = raw_df.index[raw_df["timestamp"] > filter_after]
-            if len(idx_after) == 0:
-                job.status = "COMPLETED"
-                job.candles_processed = 0
-                job.features_written = 0
-                job.duration_seconds = round(time.perf_counter() - t0, 4)
-                job.completed_at = datetime.now(timezone.utc)
-                db.commit()
-                tracemalloc.stop()
-                return job
-            first_new_pos = int(idx_after[0])
-            slice_start = max(0, first_new_pos - warmup_lookback)
-            calc_df = raw_df.iloc[slice_start:].reset_index(drop=True)
-        else:
-            calc_df = raw_df
+        filter_after = last_ckpt_ts if mode == "incremental" else None
+        if filter_after is not None and (calc_df["timestamp"] <= filter_after).all():
+            job.status = "COMPLETED"
+            job.candles_processed = 0
+            job.features_written = 0
+            job.duration_seconds = round(time.perf_counter() - t0, 4)
+            job.completed_at = datetime.now(timezone.utc)
+            db.commit()
+            tracemalloc.stop()
+            return job
 
-        expiry_dates = set(
+        expiry_dates = {
             d
             for d in db.execute(
-                select(Instrument.expiry_date).where(
-                    Instrument.underlying == "NIFTY",
-                    Instrument.expiry_date.is_not(None),
-                ).distinct()
+                select(Instrument.expiry_date)
+                .where(Instrument.underlying == "NIFTY", Instrument.expiry_date.is_not(None))
+                .distinct()
             )
             .scalars()
             .all()
             if d is not None
-        )
+        }
 
         lower_tf_df = None
         if timeframe in ("15m", "1h"):
@@ -205,11 +223,18 @@ def compute_features_for_instrument(
             lower_tf_df=lower_tf_df,
         )
 
-        write_df = (
-            features_df[features_df["timestamp"] > filter_after].reset_index(drop=True)
-            if filter_after is not None
-            else features_df
-        )
+        # Check cancellation before persisting
+        db.refresh(job)
+        if job.status == "CANCELLED":
+            tracemalloc.stop()
+            return job
+
+        if filter_after is not None:
+            write_df = features_df[features_df["timestamp"] > filter_after].reset_index(drop=True)
+        elif mode == "date_range" and start_ts is not None:
+            write_df = features_df[features_df["timestamp"] >= start_ts].reset_index(drop=True)
+        else:
+            write_df = features_df
 
         written = repo.upsert_features(
             instrument_id=instrument_id,
@@ -220,6 +245,15 @@ def compute_features_for_instrument(
         )
 
         qual = evaluate_feature_quality(write_df, unavailable_groups)
+        leakage_ok = verify_no_lookahead_leakage(
+            calc_df=calc_df,
+            timeframe=timeframe,
+            full_features_df=features_df,
+            expiry_dates=expiry_dates,
+            contract_expiry=inst.expiry_date,
+            lower_tf_df=lower_tf_df,
+        )
+
         db.add(
             FeatureQualityReport(
                 job_id=job.id,
@@ -230,7 +264,7 @@ def compute_features_for_instrument(
                 unexpected_nan_count=qual["unexpected_nan_count"],
                 inf_count=qual["inf_count"],
                 unavailable_feature_groups=qual["unavailable_feature_groups"],
-                leakage_check_passed=True,
+                leakage_check_passed=leakage_ok,
             )
         )
 

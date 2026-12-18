@@ -44,3 +44,52 @@ def evaluate_feature_quality(
         "inf_count": inf_count,
         "unavailable_feature_groups": unavailable_groups,
     }
+
+
+def verify_no_lookahead_leakage(
+    calc_df: pd.DataFrame,
+    timeframe: str,
+    full_features_df: pd.DataFrame,
+    expiry_dates: set[Any] | None = None,
+    contract_expiry: Any = None,
+    lower_tf_df: pd.DataFrame | None = None,
+) -> bool:
+    """Truncate calc_df at midpoint T and verify all features <= T match full_features_df."""
+    from app.services.features.engine import compute_all_indicators_for_frame
+
+    if len(calc_df) < 10 or full_features_df.empty:
+        return True
+
+    # Verify causal available_at >= timestamp
+    if not bool((full_features_df["available_at"] >= full_features_df["timestamp"]).all()):
+        return False
+
+    cutoff_idx = min(len(calc_df) // 2, 300)
+    cutoff_ts = calc_df.iloc[cutoff_idx]["timestamp"]
+    trunc_df = calc_df.iloc[: cutoff_idx + 1].copy()
+    trunc_lower = (
+        lower_tf_df[lower_tf_df["timestamp"] <= cutoff_ts].copy()
+        if lower_tf_df is not None and not lower_tf_df.empty
+        else None
+    )
+
+    trunc_feat, _ = compute_all_indicators_for_frame(
+        trunc_df,
+        timeframe=timeframe,
+        expiry_dates=expiry_dates,
+        contract_expiry=contract_expiry,
+        lower_tf_df=trunc_lower,
+    )
+    full_upto = full_features_df[full_features_df["timestamp"] <= cutoff_ts].reset_index(drop=True)
+    if len(trunc_feat) != len(full_upto):
+        return False
+
+    num_cols = trunc_feat.select_dtypes(include=[np.number]).columns
+    return bool(
+        np.allclose(
+            trunc_feat[num_cols].to_numpy(dtype=float),
+            full_upto[num_cols].to_numpy(dtype=float),
+            atol=1e-10,
+            equal_nan=True,
+        )
+    )

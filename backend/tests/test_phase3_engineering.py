@@ -95,6 +95,87 @@ def test_point_in_time_get_candles_prevents_intraday_bar_leakage() -> None:
     assert TIMEFRAME_CLOSE_OFFSET["1h"] == timedelta(hours=1)
     assert TIMEFRAME_CLOSE_OFFSET["1d"] == timedelta(0)
 
+
+def test_eod_options_publication_delay_availability() -> None:
+    from sqlalchemy import delete
+    from app.market_data.services.data_access import HistoricalDataAccessService
+    from app.models.instrument import Instrument
+
+    db = SessionLocal()
+    try:
+        db.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        db.close()
+        pytest.skip("PostgreSQL not reachable")
+
+    inst = None
+    try:
+        inst = Instrument(
+            provider="nse_bhavcopy",
+            provider_instrument_id="EOD_PUB_TEST_CE",
+            exchange="NSE",
+            underlying="NIFTY",
+            symbol="EOD_PUB_TEST_CE",
+            instrument_type="OPTION",
+            option_type="CE",
+            strike_price=Decimal("24000"),
+            expiry_date=date(2025, 11, 27),
+        )
+        db.add(inst)
+        db.flush()
+        db.add(
+            MarketCandle(
+                instrument_id=inst.id,
+                timeframe="1d",
+                timestamp=ensure_utc(datetime(2025, 11, 27, 15, 30), "Asia/Kolkata"),
+                open=Decimal("100"),
+                high=Decimal("120"),
+                low=Decimal("90"),
+                close=Decimal("110"),
+                settlement_price=Decimal("112"),
+                volume=100,
+                provider="nse_bhavcopy",
+                source_version="test",
+                quality_status="VALID",
+                tradability_status="TRADED",
+            )
+        )
+        db.commit()
+
+        dal = HistoricalDataAccessService(db)
+        # 17:55 IST -> before 18:00 IST assumed Bhavcopy publication -> must NOT be returned
+        assert (
+            len(
+                dal.get_options_by_expiry_and_strike(
+                    underlying="NIFTY",
+                    expiry_date=date(2025, 11, 27),
+                    strike_price=24000.0,
+                    option_type="CE",
+                    as_of_timestamp=ensure_utc(datetime(2025, 11, 27, 17, 55), "Asia/Kolkata"),
+                )
+            )
+            == 0
+        )
+        # 18:00 IST -> published -> MUST be returned
+        assert (
+            len(
+                dal.get_options_by_expiry_and_strike(
+                    underlying="NIFTY",
+                    expiry_date=date(2025, 11, 27),
+                    strike_price=24000.0,
+                    option_type="CE",
+                    as_of_timestamp=ensure_utc(datetime(2025, 11, 27, 18, 0), "Asia/Kolkata"),
+                )
+            )
+            == 1
+        )
+    finally:
+        if inst and inst.id:
+            db.execute(delete(MarketCandle).where(MarketCandle.instrument_id == inst.id))
+            db.execute(delete(Instrument).where(Instrument.id == inst.id))
+            db.commit()
+        db.close()
+
     db = SessionLocal()
     try:
         db.execute(text("SELECT 1"))
