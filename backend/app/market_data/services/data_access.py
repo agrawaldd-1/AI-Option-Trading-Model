@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -7,6 +7,14 @@ from sqlalchemy.orm import Session
 from app.market_data.services.normalization import ensure_utc
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
+
+TIMEFRAME_CLOSE_OFFSET = {
+    "1m": timedelta(minutes=1),
+    "5m": timedelta(minutes=5),
+    "15m": timedelta(minutes=15),
+    "1h": timedelta(hours=1),
+    "1d": timedelta(0),  # 1d EOD candles are timestamped at session close (15:30 IST)
+}
 
 
 class HistoricalDataAccessService:
@@ -39,8 +47,10 @@ class HistoricalDataAccessService:
         if end_ts is not None:
             stmt = stmt.where(MarketCandle.timestamp <= ensure_utc(end_ts))
         if as_of_timestamp is not None:
-            # Strict point-in-time boundary to prevent look-ahead leakage
-            stmt = stmt.where(MarketCandle.timestamp <= ensure_utc(as_of_timestamp))
+            # Strict point-in-time boundary: only return candles whose bar has closed by as_of_timestamp
+            offset = TIMEFRAME_CLOSE_OFFSET.get(timeframe, timedelta(0))
+            cutoff = ensure_utc(as_of_timestamp) - offset
+            stmt = stmt.where(MarketCandle.timestamp <= cutoff)
 
         stmt = stmt.order_by(MarketCandle.timestamp.asc()).limit(limit)
         return list(self._db.execute(stmt).scalars().all())

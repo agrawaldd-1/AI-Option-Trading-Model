@@ -13,7 +13,12 @@ from app.market_data.schemas.candle import NormalizedCandle
 from app.market_data.schemas.instrument import NormalizedInstrument
 from app.market_data.services.normalization import ensure_utc
 from app.market_data.services.validation import is_valid_eod_settlement_row, is_valid_ohlc
-from app.models.phase3_data import IngestionCheckpoint, QuarantinedRecord
+from app.models.instrument import Instrument
+from app.models.phase3_data import (
+    DatasetInventory,
+    IngestionCheckpoint,
+    QuarantinedRecord,
+)
 
 
 def request_bulk_cancel(db: Session, batch_id: str) -> IngestionCheckpoint | None:
@@ -47,11 +52,15 @@ def run_resumable_options_csv_import(
 
     if ckpt is None:
         batch_id = batch_id or str(uuid.uuid4())
+        inv_row = db.execute(
+            select(DatasetInventory).where(DatasetInventory.file_name == csv_path.name)
+        ).scalar_one_or_none()
+        estimated = max_rows if is_sample else (inv_row.row_count if inv_row else 0)
         ckpt = IngestionCheckpoint(
             batch_id=batch_id,
             source_path=str(csv_path),
             dataset_category="options_eod",
-            total_rows_estimated=max_rows or 0,
+            total_rows_estimated=estimated,
             last_processed_row=0,
             is_sample=is_sample,
             status="RUNNING",
@@ -68,7 +77,16 @@ def run_resumable_options_csv_import(
 
     inst_repo = InstrumentRepository(db)
     candle_repo = CandleRepository(db)
-    inst_cache: dict[str, int] = {}
+
+    # Pre-load existing nse_bhavcopy instruments in one query for fast lookup
+    inst_cache: dict[str, int] = {
+        row[0]: row[1]
+        for row in db.execute(
+            select(Instrument.symbol, Instrument.id).where(
+                Instrument.provider == "nse_bhavcopy"
+            )
+        ).all()
+    }
 
     start_row = ckpt.last_processed_row
     processed_this_run = 0
@@ -90,6 +108,22 @@ def run_resumable_options_csv_import(
                 opt_type = row["option_type"].strip().upper()
                 underlying = row["symbol"].strip().upper()
                 contract_sym = f"{underlying}_{expiry_d.isoformat()}_{strike}_{opt_type}"
+
+                # Contract metadata validation
+                if opt_type not in ("CE", "PE") or strike <= 0 or expiry_d < trade_d:
+                    ckpt.rejected_rows += 1
+                    db.add(
+                        QuarantinedRecord(
+                            batch_id=ckpt.batch_id,
+                            source_name=csv_path.name,
+                            instrument_identifier=contract_sym,
+                            timeframe="1d",
+                            reason="invalid_contract_metadata",
+                            raw_row=dict(row),
+                        )
+                    )
+                    processed_this_run += 1
+                    continue
 
                 if contract_sym not in inst_cache:
                     db_inst = inst_repo.upsert_instrument(
@@ -113,8 +147,23 @@ def run_resumable_options_csv_import(
                 close_raw = Decimal(str(row["close"]))
                 settle_raw = Decimal(str(row["settle_price"] or 0))
                 close_val = close_raw if close_raw > 0 else settle_raw
-                vol = max(int(float(row["volume_qty"] or 0)), 0)
-                oi = max(int(float(row["open_interest"] or 0)), 0)
+                vol = int(float(row["volume_qty"] or 0))
+                oi = int(float(row["open_interest"] or 0))
+
+                if vol < 0 or oi < 0:
+                    ckpt.rejected_rows += 1
+                    db.add(
+                        QuarantinedRecord(
+                            batch_id=ckpt.batch_id,
+                            source_name=csv_path.name,
+                            instrument_identifier=contract_sym,
+                            timeframe="1d",
+                            reason="negative_volume_or_oi",
+                            raw_row=dict(row),
+                        )
+                    )
+                    processed_this_run += 1
+                    continue
 
                 candle = NormalizedCandle(
                     provider="nse_bhavcopy",

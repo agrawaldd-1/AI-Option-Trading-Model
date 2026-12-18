@@ -1,6 +1,6 @@
 import csv
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,7 @@ from app.market_data.services.normalization import ensure_utc
 from app.market_data.services.validation import validate_candles
 from app.models.data_quality_report import DataQualityReport
 from app.models.ingestion_job import IngestionJob
+from app.models.phase3_data import QuarantinedRecord
 
 
 def profile_nse_options_csv(csv_path: Path) -> dict[str, Any]:
@@ -145,8 +146,9 @@ def import_parquet_candles_to_db(
         rows_dict = rows_dict[:max_rows]
 
     candles: list[NormalizedCandle] = []
+    bar_shift = timedelta(minutes=5) if (ts_col == "end_time" and timeframe == "5m") else timedelta(0)
     for row in rows_dict:
-        ts = _parse_parquet_ts(row[ts_col])
+        ts = _parse_parquet_ts(row[ts_col]) - bar_shift
         o = Decimal(str(row[cols_lower["open"]]))
         h = Decimal(str(row[cols_lower["high"]]))
         l = Decimal(str(row[cols_lower["low"]]))
@@ -215,8 +217,20 @@ def import_parquet_candles_to_db(
         job.records_inserted = total_ins
         job.records_updated = total_upd
         job.records_rejected = len(validation.rejected_records)
-        job.status = "COMPLETED"
+        job.status = "SAMPLE_COMPLETED" if (max_rows is not None and max_rows > 0) else "COMPLETED"
         job.completed_at = datetime.now(timezone.utc)
+
+        for rej in validation.rejected_records[:500]:
+            db.add(
+                QuarantinedRecord(
+                    batch_id=batch_id,
+                    source_name=parquet_path.name,
+                    instrument_identifier=symbol,
+                    timeframe=timeframe,
+                    reason=rej["reason"],
+                    raw_row=rej,
+                )
+            )
 
         db.add(
             DataQualityReport(

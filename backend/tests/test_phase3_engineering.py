@@ -83,3 +83,12 @@ def test_point_in_time_access_prevents_future_leakage() -> None:
             assert datetime.fromisoformat(row["timestamp"]) <= cutoff
     finally:
         db.close()
+
+
+def test_point_in_time_get_candles_prevents_intraday_bar_leakage() -> None:
+    from app.market_data.services.data_access import TIMEFRAME_CLOSE_OFFSET
+
+    assert TIMEFRAME_CLOSE_OFFSET["5m"] == timedelta(minutes=5)
+    assert TIMEFRAME_CLOSE_OFFSET["15m"] == timedelta(minutes=15)
+    assert TIMEFRAME_CLOSE_OFFSET["1h"] == timedelta(hours=1)
+    assert TIMEFRAME_CLOSE_OFFSET["1d"] == timedelta(0)

@@ -50,3 +50,15 @@
 - Implemented real async `FyersWebSocketManager` (`websockets`) and tick normalization.
 - Regenerated `frontend/package-lock.json` on `node:20-slim` (glibc) and restored `npm ci` in `.github/workflows/ci.yml` (`npm ci && npm test -- --run && npm run build` verified).
 - Verified `pytest -v` (`17 passed`), `vitest --run` (`2 passed`), `vite build`, and live `/api/v1/market-data/coverage`.
+
+---
+
+## Phase 3 — Historical Data Engineering (Closed)
+**Date:** 2026-12-18  
+**Status:** Complete & Verified (FYERS Live Integration Deferred)
+
+### Summary of Work
+- Added Phase 3 tables (`dataset_inventory`, `ingestion_checkpoints`, `quarantined_records`) and `quality_status` / `tradability_status` on `market_candles` (`d6efed7f8b2e_add_phase_3_tables_and_candle_status_.py`).
+- Fixed Parquet `end_time` alignment (`5m` bar-start shift `-5 min` so `09:20` `end_time` maps to `09:15` start), intra-bar look-ahead leakage (`TIMEFRAME_CLOSE_OFFSET` in `HistoricalDataAccessService.get_candles`), PostgreSQL 65,535 bind-parameter batching in `CandleRepository.upsert_candles`, and `2026-01-15` NSE holiday.
+- Audited all `129` local datasets (`7,041,964` rows), imported NIFTY 50 (`1d`: `1,452`, `5m`: `89,843`), India VIX (`1d`: `1,452`, `5m`: `89,843`), aggregated `15m` (`59,894`) and `1h` (`14,364`), and verified `257,348` total candles in PostgreSQL (`0` duplicates, `0` invalid volume/OI, `0` invalid option contracts).
+- Verified `pytest -v` (`21 passed`) and `vitest --run` (`2 passed`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`).

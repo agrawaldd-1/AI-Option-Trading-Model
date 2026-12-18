@@ -39,6 +39,7 @@ from app.market_data.services.legacy_import import (
     import_parquet_candles_to_db,
     validate_parquet_dataset,
 )
+from app.market_data.services.quality_audit import run_full_quality_audit
 from app.market_data.services.trading_calendar import find_missing_trading_sessions
 from app.models.data_quality_report import DataQualityReport
 from app.models.ingestion_job import IngestionJob
@@ -577,6 +578,11 @@ def query_options_point_in_time(
         limit=limit,
     )
     return {"count": len(items), "items": items}
+
+
+@router.get("/quality/full-audit")
+def get_full_quality_audit(db: Session = Depends(get_db)) -> dict[str, Any]:
+    return run_full_quality_audit(db)
 
 
 @router.get("/ingestion/jobs")
