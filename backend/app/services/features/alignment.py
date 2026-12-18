@@ -1,6 +1,11 @@
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pandas as pd
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.models.instrument import Instrument
+from app.models.market_candle import MarketCandle
 
 TIMEFRAME_DURATION = {
     "1m": timedelta(minutes=1),
@@ -63,3 +68,28 @@ def align_multi_timeframe_features(
         )
 
     return result
+
+
+def get_common_date_coverage(
+    db: Session,
+    instrument_ids: list[int],
+    timeframe: str = "1d",
+) -> tuple[date | None, date | None]:
+    """Return overlapping [max(min_date), min(max_date)] across instruments without extrapolating."""
+    mins: list[date] = []
+    maxs: list[date] = []
+    for iid in instrument_ids:
+        row = db.execute(
+            select(func.min(MarketCandle.timestamp), func.max(MarketCandle.timestamp)).where(
+                MarketCandle.instrument_id == iid,
+                MarketCandle.timeframe == timeframe,
+                MarketCandle.quality_status == "VALID",
+            )
+        ).one()
+        if row[0] is None or row[1] is None:
+            return None, None
+        mins.append(row[0].date())
+        maxs.append(row[1].date())
+    start_d = max(mins)
+    end_d = min(maxs)
+    return (start_d, end_d) if start_d <= end_d else (None, None)

@@ -62,6 +62,8 @@ def run_resumable_options_csv_import(
         ckpt = db.execute(
             select(IngestionCheckpoint).where(IngestionCheckpoint.batch_id == batch_id)
         ).scalar_one_or_none()
+        if ckpt and ckpt.status == "RUNNING":
+            raise ConcurrentIngestionError(f"Batch {batch_id} is already RUNNING.")
         if ckpt and ckpt.source_checksum_sha256 and ckpt.source_checksum_sha256 != current_checksum:
             raise ValueError(
                 "Source dataset checksum mismatch on resume; file changed since checkpoint creation."

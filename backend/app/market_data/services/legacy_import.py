@@ -177,6 +177,9 @@ def import_parquet_candles_to_db(
                 malformed_quarantined.append({"reason": "negative_volume", "row": {k: str(v) for k, v in row.items()}})
                 continue
 
+            is_reg_col = cols_lower.get("is_regular_session")
+            is_regular = bool(row[is_reg_col]) if is_reg_col and row[is_reg_col] is not None else True
+
             candles.append(
                 NormalizedCandle(
                     provider="local_parquet",
@@ -190,7 +193,7 @@ def import_parquet_candles_to_db(
                     volume=vol,
                     open_interest=None,  # Preserve missing OI as NULL
                     source_version=parquet_path.name,
-                    quality_status="VALID",
+                    quality_status="VALID" if is_regular else "SUSPICIOUS",
                     tradability_status="TRADED" if vol > 0 else "NO_TRADES",
                 )
             )

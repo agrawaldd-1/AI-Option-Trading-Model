@@ -47,9 +47,20 @@ class HistoricalDataAccessService:
         if end_ts is not None:
             stmt = stmt.where(MarketCandle.timestamp <= ensure_utc(end_ts))
         if as_of_timestamp is not None:
-            offset = TIMEFRAME_CLOSE_OFFSET.get(timeframe, timedelta(0))
-            cutoff = ensure_utc(as_of_timestamp) - offset
-            stmt = stmt.where(MarketCandle.timestamp <= cutoff)
+            as_of_utc = ensure_utc(as_of_timestamp)
+            bar_close_offset = case(
+                (MarketCandle.timeframe == "1m", timedelta(minutes=1)),
+                (MarketCandle.timeframe == "5m", timedelta(minutes=5)),
+                (MarketCandle.timeframe == "15m", timedelta(minutes=15)),
+                (
+                    (MarketCandle.timeframe == "1h")
+                    & (MarketCandle.source_version == "agg_5m_to_1h_session_end"),
+                    timedelta(minutes=15),
+                ),
+                (MarketCandle.timeframe == "1h", timedelta(hours=1)),
+                else_=timedelta(0),
+            )
+            stmt = stmt.where(MarketCandle.timestamp + bar_close_offset <= as_of_utc)
 
         stmt = stmt.order_by(MarketCandle.timestamp.asc()).limit(limit)
         return list(self._db.execute(stmt).scalars().all())
@@ -87,6 +98,11 @@ class HistoricalDataAccessService:
                 (MarketCandle.timeframe == "1m", timedelta(minutes=1)),
                 (MarketCandle.timeframe == "5m", timedelta(minutes=5)),
                 (MarketCandle.timeframe == "15m", timedelta(minutes=15)),
+                (
+                    (MarketCandle.timeframe == "1h")
+                    & (MarketCandle.source_version == "agg_5m_to_1h_session_end"),
+                    timedelta(minutes=15),
+                ),
                 (MarketCandle.timeframe == "1h", timedelta(hours=1)),
                 else_=timedelta(0),
             )

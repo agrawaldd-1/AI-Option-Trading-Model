@@ -58,7 +58,14 @@ def run_full_quality_audit(db: Session) -> dict[str, Any]:
         )
     ).scalar_one()
 
-    # 6. Timestamp alignment check (all timestamps must be timezone-aware UTC)
+    # 6. Timestamp alignment check (all 5m bars must align to 5-min boundary, 0 seconds)
+    unaligned_5m_count = db.execute(
+        text(
+            "SELECT count(*) FROM market_candles "
+            "WHERE timeframe = '5m' AND (EXTRACT(SECOND FROM timestamp) != 0 OR (EXTRACT(MINUTE FROM timestamp)::int % 5) != 0)"
+        )
+    ).scalar_one()
+
     min_max_ts = db.execute(
         select(func.min(MarketCandle.timestamp), func.max(MarketCandle.timestamp))
     ).one()
@@ -87,13 +94,26 @@ def run_full_quality_audit(db: Session) -> dict[str, Any]:
                 )
             ).one()
             if bounds[0] and bounds[1]:
-                session_audit[tf] = find_missing_trading_sessions(
+                sess = find_missing_trading_sessions(
                     db=db,
                     instrument_id=nifty_inst.id,
                     timeframe=tf,
                     start_date=bounds[0].date(),
                     end_date=bounds[1].date(),
                 )
+                if tf == "5m":
+                    actual_5m = db.execute(
+                        select(func.count(MarketCandle.id)).where(
+                            MarketCandle.instrument_id == nifty_inst.id,
+                            MarketCandle.timeframe == "5m",
+                            MarketCandle.quality_status == "VALID",
+                        )
+                    ).scalar_one()
+                    expected_5m = sess["present_sessions"] * 75
+                    sess["actual_5m_bars"] = int(actual_5m)
+                    sess["expected_5m_bars"] = int(expected_5m)
+                    sess["missing_5m_bars_count"] = max(0, int(expected_5m) - int(actual_5m))
+                session_audit[tf] = sess
 
     inv_files = db.execute(select(func.count(DatasetInventory.id))).scalar_one()
 
@@ -109,6 +129,7 @@ def run_full_quality_audit(db: Session) -> dict[str, Any]:
             "invalid_volume_or_oi_count": int(invalid_vol_oi),
             "zero_volume_options_preserved": int(zero_vol_options),
             "invalid_option_contracts": int(invalid_contracts),
+            "unaligned_5m_timestamps": int(unaligned_5m_count),
             "earliest_timestamp": min_max_ts[0].isoformat() if min_max_ts[0] else None,
             "latest_timestamp": min_max_ts[1].isoformat() if min_max_ts[1] else None,
         },

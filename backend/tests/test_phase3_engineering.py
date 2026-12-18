@@ -86,12 +86,75 @@ def test_point_in_time_access_prevents_future_leakage() -> None:
 
 
 def test_point_in_time_get_candles_prevents_intraday_bar_leakage() -> None:
-    from app.market_data.services.data_access import TIMEFRAME_CLOSE_OFFSET
+    from sqlalchemy import delete
+    from app.market_data.services.data_access import HistoricalDataAccessService, TIMEFRAME_CLOSE_OFFSET
+    from app.models.instrument import Instrument
 
     assert TIMEFRAME_CLOSE_OFFSET["5m"] == timedelta(minutes=5)
     assert TIMEFRAME_CLOSE_OFFSET["15m"] == timedelta(minutes=15)
     assert TIMEFRAME_CLOSE_OFFSET["1h"] == timedelta(hours=1)
     assert TIMEFRAME_CLOSE_OFFSET["1d"] == timedelta(0)
+
+    db = SessionLocal()
+    try:
+        db.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        db.close()
+        pytest.skip("PostgreSQL not reachable")
+
+    inst = None
+    try:
+        inst = Instrument(
+            provider="test_pit",
+            provider_instrument_id="PIT_TEST_INST",
+            exchange="NSE",
+            underlying="NIFTY",
+            symbol="PIT_TEST_INST",
+            instrument_type="INDEX",
+        )
+        db.add(inst)
+        db.flush()
+
+        # 15m bar starting 09:15 IST (closes 09:30 IST) + session-end 1h bar starting 15:15 IST (closes 15:30 IST) + 1d EOD at 15:30 IST
+        db.add_all([
+            MarketCandle(
+                instrument_id=inst.id, timeframe="15m",
+                timestamp=ensure_utc(datetime(2025, 11, 27, 9, 15), "Asia/Kolkata"),
+                open=Decimal("100"), high=Decimal("105"), low=Decimal("99"), close=Decimal("102"),
+                volume=0, provider="test_pit", source_version="v1", quality_status="VALID",
+            ),
+            MarketCandle(
+                instrument_id=inst.id, timeframe="1h",
+                timestamp=ensure_utc(datetime(2025, 11, 27, 15, 15), "Asia/Kolkata"),
+                open=Decimal("100"), high=Decimal("105"), low=Decimal("99"), close=Decimal("102"),
+                volume=0, provider="test_pit", source_version="agg_5m_to_1h_session_end", quality_status="VALID",
+            ),
+            MarketCandle(
+                instrument_id=inst.id, timeframe="1d",
+                timestamp=ensure_utc(datetime(2025, 11, 27, 15, 30), "Asia/Kolkata"),
+                open=Decimal("100"), high=Decimal("105"), low=Decimal("99"), close=Decimal("102"),
+                volume=0, provider="test_pit", source_version="v1", quality_status="VALID",
+            ),
+        ])
+        db.commit()
+
+        dal = HistoricalDataAccessService(db)
+        # 09:20 IST -> 09:15 15m bar is still forming -> must NOT be returned
+        assert len(dal.get_candles(inst.id, "15m", as_of_timestamp=ensure_utc(datetime(2025, 11, 27, 9, 20), "Asia/Kolkata"))) == 0
+        # 09:30 IST -> 09:15 15m bar is closed -> MUST be returned
+        assert len(dal.get_candles(inst.id, "15m", as_of_timestamp=ensure_utc(datetime(2025, 11, 27, 9, 30), "Asia/Kolkata"))) == 1
+        # 15:25 IST -> session-end 1h bar (15:15-15:30) and 1d EOD (15:30) must NOT be returned
+        assert len(dal.get_candles(inst.id, "1h", as_of_timestamp=ensure_utc(datetime(2025, 11, 27, 15, 25), "Asia/Kolkata"))) == 0
+        assert len(dal.get_candles(inst.id, "1d", as_of_timestamp=ensure_utc(datetime(2025, 11, 27, 15, 25), "Asia/Kolkata"))) == 0
+        # 15:30 IST -> BOTH session-end 1h bar and 1d EOD MUST be returned
+        assert len(dal.get_candles(inst.id, "1h", as_of_timestamp=ensure_utc(datetime(2025, 11, 27, 15, 30), "Asia/Kolkata"))) == 1
+        assert len(dal.get_candles(inst.id, "1d", as_of_timestamp=ensure_utc(datetime(2025, 11, 27, 15, 30), "Asia/Kolkata"))) == 1
+    finally:
+        if inst and inst.id:
+            db.execute(delete(MarketCandle).where(MarketCandle.instrument_id == inst.id))
+            db.execute(delete(Instrument).where(Instrument.id == inst.id))
+            db.commit()
+        db.close()
 
 
 def test_session_end_partial_1h_candle_is_preserved_as_valid() -> None:

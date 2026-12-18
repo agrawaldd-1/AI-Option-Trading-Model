@@ -125,6 +125,7 @@ def persist_aggregated_timeframe(
             .where(
                 MarketCandle.instrument_id == instrument_id,
                 MarketCandle.timeframe == "5m",
+                MarketCandle.quality_status == "VALID",
             )
             .order_by(MarketCandle.timestamp.asc())
         )
