@@ -66,9 +66,10 @@ def verify_no_lookahead_leakage(
 
     cutoff_idx = min(len(calc_df) // 2, 300)
     cutoff_ts = calc_df.iloc[cutoff_idx]["timestamp"]
+    cutoff_close = full_features_df.iloc[cutoff_idx]["candle_close_time"]
     trunc_df = calc_df.iloc[: cutoff_idx + 1].copy()
     trunc_lower = (
-        lower_tf_df[lower_tf_df["timestamp"] <= cutoff_ts].copy()
+        lower_tf_df[lower_tf_df["timestamp"] < cutoff_close].copy()
         if lower_tf_df is not None and not lower_tf_df.empty
         else None
     )
