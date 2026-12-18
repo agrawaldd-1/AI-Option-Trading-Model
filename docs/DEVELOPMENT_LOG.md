@@ -67,3 +67,17 @@
   - Total in PostgreSQL: `35,532` instruments, `7,118,612` candles (`0` duplicate groups, `0` invalid OHLC, `0` invalid volume/OI, `0` invalid option contracts, `0` missing NIFTY sessions across `1d`/`5m`/`15m`/`1h`).
 - Added `settlement_price` column, `source_checksum_sha256` resume verification, `uq_ingestion_checkpoints_active_running` concurrency lock (`6ad2b9acdb50`), missing OI `NULL` preservation, malformed-row quarantine, and point-in-time `as_of_timestamp` candle-close offset across all data access methods.
 - Verified `pytest -v` (`23 passed`) and `vitest --run` (`2 passed`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`).
+
+---
+
+## Phase 4 — Technical Indicator Engine & Feature Engineering
+**Date:** 2026-12-18  
+**Status:** Complete & Verified (Awaiting Approval for Phase 5)
+
+### Summary of Work
+- Completed Phase 3 targeted corrections: `reconcile_non_regular_sessions` (`68` non-regular 5m bars marked `SUSPICIOUS`, `0` incomplete `15m`/`1h` buckets), exact per-session `5m` timestamp audit (`89,775 / 89,775` bars, `0` missing), atomic `batch_id` resume locking, and `EOD_PUBLICATION_DELAY` (`18:00 IST`).
+- Implemented causal indicator engine (`backend/app/services/indicators/`): SMA-seeded EMA (`5,10,13,21,34,45`), SMA (`20,50,200`), Wilder ADX/DI & Supertrend, RSI/MACD/StochRSI/ROC/Momentum/Williams %R/CCI, Wilder ATR/Bollinger/Keltner/Rolling Std/time-aware HV, causal volume suite (unavailable on zero-volume spot indices), causal right-confirmed swings/BOS/CHoCH, previous-session PDH/PDL/PDC/CPR/Pivots & lower-TF ORH/ORL, `available_stock_universe_breadth`, and contextual time/expiry features.
+- Added 6 Feature Store tables (`3c613f13511d_add_phase_4_feature_store_tables.py`), multi-timeframe `available_at` alignment, common date coverage enforcement, and incremental computation.
+- Computed `259,108` historical feature rows across **NIFTY 50** & **India VIX** (`1d`, `1h`, `15m`, `5m`) with `0` infinities and `leakage_check_passed: true`.
+- Added `/api/v1/technical-analysis/*` and `/api/v1/features/*` endpoints and `TechnicalAnalysis.jsx` dashboard (Historical / Offline Mode).
+- Verified `pytest -v` (`30 passed`), `vitest --run` (`3 passed`), and `vite build` (`3.31s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), and Phase 5 has not started.
