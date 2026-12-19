@@ -52,14 +52,15 @@ export default function ChartPatterns() {
     setLoading(true);
     setError(null);
     try {
-      const params = { symbol: "NSE:NIFTY50-INDEX", timeframe, limit: 50 };
+      const asOfIso = asOfTimestamp ? new Date(asOfTimestamp).toISOString() : null;
+      const params = { symbol: "NSE:NIFTY50-INDEX", timeframe, pattern_version: "1.0.1", limit: 50 };
       if (statusFilter !== "ALL") params.status = statusFilter;
       if (typeFilter !== "ALL") params.pattern_type = typeFilter;
-      if (asOfTimestamp) params.as_of_timestamp = new Date(asOfTimestamp).toISOString();
+      if (asOfIso) params.as_of_timestamp = asOfIso;
 
       const [histRes, statRes, qualRes, serRes] = await Promise.all([
         fetchChartPatternHistory(params),
-        fetchChartPatternStatistics("NSE:NIFTY50-INDEX", timeframe),
+        fetchChartPatternStatistics("NSE:NIFTY50-INDEX", timeframe, asOfIso),
         fetchChartPatternQuality(),
         fetchTechnicalSeries("NSE:NIFTY50-INDEX", timeframe, 120),
       ]);

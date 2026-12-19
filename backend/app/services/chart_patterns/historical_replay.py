@@ -366,6 +366,19 @@ def run_chart_pattern_historical_replay(
 
         written = repo.persist_patterns(instrument_id, timeframe, patterns, events, def_id_map, dataset_version)
 
+        if _is_cancelled():
+            db.rollback()
+            persisted = db.get(ChartPatternDetectionJob, job.id)
+            if persisted:
+                persisted.job_status = "CANCELLED"
+                persisted.computation_duration = elapsed
+                persisted.peak_memory_mb = peak_mb
+                persisted.completed_at = datetime.now(timezone.utc)
+                db.commit()
+                db.refresh(persisted)
+                return persisted
+            return job
+
         db.add(ChartPatternQualityReport(job_id=job.id, **qual))
         job.processed_candles = len(bars)
         job.detected_patterns_count = written

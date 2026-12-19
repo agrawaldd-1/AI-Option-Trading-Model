@@ -217,6 +217,7 @@ class ChartPatternRepository:
                     "expired_at": p.expired_at,
                     "breakout_timestamp": p.breakout_timestamp,
                     "reference_boundary": float(p.reference_boundary) if p.reference_boundary is not None else None,
+                    "invalidation_level": float(p.invalidation_level) if p.invalidation_level is not None else None,
                 }
                 for p in patterns
             }
@@ -233,8 +234,20 @@ class ChartPatternRepository:
             .scalars()
             .all()
         )
-        out: dict[int, dict[str, Any]] = {
-            p.id: {
+        out: dict[int, dict[str, Any]] = {}
+        for p in patterns:
+            is_swapped_bearish_neutral = (
+                p.direction_hypothesis == "NEUTRAL"
+                and p.breakout_direction == "BEARISH"
+                and p.status == "CONFIRMED"
+            )
+            orig_ref = float(p.invalidation_level) if (is_swapped_bearish_neutral and p.invalidation_level is not None) else (
+                float(p.reference_boundary) if p.reference_boundary is not None else None
+            )
+            orig_inv = float(p.reference_boundary) if (is_swapped_bearish_neutral and p.reference_boundary is not None) else (
+                float(p.invalidation_level) if p.invalidation_level is not None else None
+            )
+            out[p.id] = {
                 "status": "PENDING_CONFIRMATION",
                 "breakout_direction": None,
                 "retest_status": "NONE",
@@ -242,23 +255,25 @@ class ChartPatternRepository:
                 "invalidated_at": None,
                 "expired_at": None,
                 "breakout_timestamp": None,
-                "reference_boundary": float(p.reference_boundary) if p.reference_boundary is not None else None,
+                "reference_boundary": orig_ref,
+                "invalidation_level": orig_inv,
             }
-            for p in patterns
-        }
         pat_map = {p.id: p for p in patterns}
         for ev in ev_rows:
+            p = pat_map[ev.chart_pattern_id]
             st = out[ev.chart_pattern_id]
             st["status"] = ev.new_status
             if ev.event_type == "DETECTED" and ev.reference_boundary is not None:
                 st["reference_boundary"] = float(ev.reference_boundary)
             elif ev.event_type == "CONFIRMED":
-                st["breakout_direction"] = pat_map[ev.chart_pattern_id].breakout_direction
+                st["breakout_direction"] = p.breakout_direction
                 st["retest_status"] = "RETEST_PENDING"
                 st["confirmed_at"] = ev.available_at
                 st["breakout_timestamp"] = ev.available_at
                 if ev.reference_boundary is not None:
                     st["reference_boundary"] = float(ev.reference_boundary)
+                if p.invalidation_level is not None:
+                    st["invalidation_level"] = float(p.invalidation_level)
             elif ev.event_type == "INVALIDATED":
                 st["invalidated_at"] = ev.available_at
             elif ev.event_type == "EXPIRED":

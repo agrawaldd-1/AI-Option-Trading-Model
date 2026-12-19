@@ -55,6 +55,7 @@ def _serialize_cp(
     eff_exp = recon["expired_at"] if recon else p.expired_at
     eff_b_ts = recon["breakout_timestamp"] if recon else p.breakout_timestamp
     eff_ref = recon["reference_boundary"] if recon else (float(p.reference_boundary) if p.reference_boundary is not None else None)
+    eff_inv_lvl = recon["invalidation_level"] if recon else (float(p.invalidation_level) if p.invalidation_level is not None else None)
     anchor_ts_by_idx = {a.bar_index: a.pivot_timestamp for a in (anchors or [])}
     return {
         "id": p.id,
@@ -76,7 +77,7 @@ def _serialize_cp(
         "breakout_direction": eff_bdir,
         "retest_status": eff_retest,
         "reference_boundary": eff_ref,
-        "invalidation_level": float(p.invalidation_level) if p.invalidation_level is not None else None,
+        "invalidation_level": eff_inv_lvl,
         "pattern_height": p.pattern_height,
         "geometry_score": p.geometry_score,
         "confidence_probability": None,
@@ -141,7 +142,7 @@ def get_chart_pattern_definitions(category: str | None = None) -> dict[str, Any]
 def get_active_chart_patterns(
     symbol: str = "NSE:NIFTY50-INDEX",
     timeframe: SupportedTimeframe = "15m",
-    pattern_version: str = "1.0.0",
+    pattern_version: str = "1.0.1",
     structure_version: str = "1.0.1",
     as_of_timestamp: datetime | None = None,
     limit: int = Query(default=50, ge=1, le=500),
@@ -176,7 +177,7 @@ def get_chart_pattern_history(
     pattern_type: str | None = None,
     direction: str | None = None,
     status: str | None = None,
-    pattern_version: str = "1.0.0",
+    pattern_version: str = "1.0.1",
     structure_version: str = "1.0.1",
     dataset_version: str | None = None,
     start_ts: datetime | None = None,
@@ -229,7 +230,8 @@ def get_chart_pattern_history(
 def get_chart_pattern_statistics(
     symbol: str = "NSE:NIFTY50-INDEX",
     timeframe: SupportedTimeframe | None = None,
-    pattern_version: str = "1.0.0",
+    pattern_version: str = "1.0.1",
+    as_of_timestamp: datetime | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     inst = db.execute(select(Instrument).where(Instrument.symbol == symbol).limit(1)).scalar_one_or_none()
@@ -240,12 +242,32 @@ def get_chart_pattern_statistics(
     if timeframe:
         flt.append(DetectedChartPattern.timeframe == timeframe)
 
+    if as_of_timestamp is not None:
+        flt.append(DetectedChartPattern.available_at <= as_of_timestamp)
+        rows = list(db.execute(select(DetectedChartPattern).where(*flt)).scalars().all())
+        rmap = ChartPatternRepository(db).reconstruct_as_of(rows, as_of_timestamp)
+        by_status_map: dict[str, int] = {}
+        by_type_map: dict[str, int] = {}
+        for r in rows:
+            st = rmap[r.id]["status"]
+            by_status_map[st] = by_status_map.get(st, 0) + 1
+            by_type_map[r.pattern_type] = by_type_map.get(r.pattern_type, 0) + 1
+        return {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "pattern_version": pattern_version,
+            "total_detected": len(rows),
+            "by_status": by_status_map,
+            "by_type": by_type_map,
+        }
+
     total = db.execute(select(func.count(DetectedChartPattern.id)).where(*flt)).scalar_one()
     by_status = db.execute(select(DetectedChartPattern.status, func.count(DetectedChartPattern.id)).where(*flt).group_by(DetectedChartPattern.status)).all()
     by_type = db.execute(select(DetectedChartPattern.pattern_type, func.count(DetectedChartPattern.id)).where(*flt).group_by(DetectedChartPattern.pattern_type)).all()
     return {
         "symbol": symbol,
         "timeframe": timeframe,
+        "pattern_version": pattern_version,
         "total_detected": int(total),
         "by_status": {r[0]: int(r[1]) for r in by_status},
         "by_type": {r[0]: int(r[1]) for r in by_type},

@@ -7,7 +7,7 @@ import * as taApi from "../src/services/technicalAnalysisApi";
 
 describe("ChartPatterns Page", () => {
   it("renders chart patterns, quality status, and volume unavailability", async () => {
-    vi.spyOn(cpApi, "fetchChartPatternHistory").mockResolvedValue({
+    const histSpy = vi.spyOn(cpApi, "fetchChartPatternHistory").mockResolvedValue({
       items: [
         {
           id: 1,
@@ -45,7 +45,7 @@ describe("ChartPatterns Page", () => {
       evidence: ["peaks=(24200.00,24195.00)"],
       anchors: [],
     });
-    vi.spyOn(cpApi, "fetchChartPatternStatistics").mockResolvedValue({
+    const statSpy = vi.spyOn(cpApi, "fetchChartPatternStatistics").mockResolvedValue({
       total_detected: 1,
       by_status: { CONFIRMED: 1 },
     });
@@ -65,6 +65,8 @@ describe("ChartPatterns Page", () => {
     const typeSelect = screen.getByLabelText("Chart Pattern Type");
     expect(typeSelect.querySelectorAll("option").length).toBe(19);
     await waitFor(() => {
+      expect(histSpy).toHaveBeenCalledWith(expect.objectContaining({ pattern_version: "1.0.1" }));
+      expect(statSpy).toHaveBeenCalledWith("NSE:NIFTY50-INDEX", "15m", null);
       expect(screen.getByText("DOUBLE_TOP")).toBeInTheDocument();
       expect(screen.getByText("PASSED")).toBeInTheDocument();
       expect(screen.getByText(/Volume: UNAVAILABLE/i)).toBeInTheDocument();
