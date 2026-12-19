@@ -1,0 +1,49 @@
+version: "1.0.0"
+underlying: "NIFTY"
+source_versions:
+  market_data: "v1"
+  features: "1.0.1"
+
+operating_modes:
+  default: "HISTORICAL_EOD_RESEARCH"
+  live_quote_enabled: false
+
+eod_publication:
+  availability_ist_hour: 18
+  availability_ist_minute: 0
+  assumption_label: "CONSERVATIVE_RESEARCH_ASSUMPTION_1800_IST"
+
+chain_coverage:
+  min_strikes_for_complete: 10
+  min_ce_pe_pair_ratio: 0.80
+  require_both_sides_for_complete: true
+
+quote_staleness:
+  max_live_quote_age_seconds: 15
+  max_eod_lagged_sessions: 3
+
+oi_analysis:
+  materiality_oi_change_pct: 0.05
+  materiality_min_abs_oi_change: 1000
+  materiality_price_change_pct: 0.02
+  top_n_concentration_strikes: 5
+  atm_region_pct: 0.02
+
+pcr:
+  near_atm_strike_band_pct: 0.03
+  min_coverage_ratio_for_comparison: 0.70
+
+pricing:
+  model: "BLACK_SCHOLES_MERTON"
+  risk_free_rate_annual: 0.065
+  risk_free_rate_source: "VERSIONED_RESEARCH_ASSUMPTION"
+  dividend_yield_annual: 0.012
+  dividend_yield_source: "VERSIONED_RESEARCH_ASSUMPTION"
+  day_count_basis: 365.0
+  expiry_close_ist_hour: 15
+  expiry_close_ist_minute: 30
+  iv_min_vol: 0.01
+  iv_max_vol: 5.00
+  iv_tolerance: 1.0e-6
+  iv_max_iterations: 100
+  min_time_to_expiry_years: 1.0e-5

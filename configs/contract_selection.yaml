@@ -1,0 +1,34 @@
+version: "1.0.0"
+underlying: "NIFTY"
+
+eligibility:
+  allowed_underlyings: ["NIFTY"]
+  require_unexpired: true
+  require_valid_metadata: true
+  require_lot_size_for_execution: true
+  require_contemporaneous_quotes_for_execution: true
+  max_quote_staleness_seconds: 15
+  max_spread_pct: 0.05
+  min_volume_eod: 100
+  min_open_interest: 500
+  min_delta_abs: 0.15
+  max_delta_abs: 0.85
+  min_iv: 0.03
+  max_iv: 2.50
+  min_days_to_expiry: 0
+  max_days_to_expiry: 45
+  require_positive_premium: true
+  max_capital_allocation_pct: 0.25
+
+ranking:
+  target_delta_abs: 0.45
+  weights:
+    delta_suitability: 0.25
+    moneyness: 0.15
+    spread_quality: 0.15
+    volume: 0.10
+    open_interest: 0.10
+    iv_suitability: 0.10
+    theta_exposure: 0.05
+    time_to_expiry: 0.05
+    affordability: 0.05

@@ -1,0 +1,17 @@
+from typing import Literal
+
+OperatingMode = Literal["HISTORICAL_EOD_RESEARCH", "LIVE_QUOTE_ANALYSIS"]
+ChainCoverageStatus = Literal["COMPLETE", "PARTIAL", "UNKNOWN", "UNAVAILABLE"]
+EligibilityStatus = Literal["RESEARCH_ELIGIBLE", "EXECUTION_ELIGIBLE", "REJECTED", "UNAVAILABLE"]
+SelectionStatus = Literal["RESEARCH_CANDIDATES_AVAILABLE", "EXECUTION_ELIGIBLE", "NO_ELIGIBLE_CONTRACT", "DATA_UNAVAILABLE"]
+PricingModelType = Literal["BLACK_SCHOLES_MERTON", "BLACK_76"]
+MoneynessRegion = Literal["ITM", "ATM", "OTM", "UNAVAILABLE"]
+BuildupClassification = Literal[
+    "LONG_BUILDUP_CANDIDATE",
+    "SHORT_BUILDUP_CANDIDATE",
+    "SHORT_COVERING_CANDIDATE",
+    "LONG_UNWINDING_CANDIDATE",
+    "MIXED",
+    "NO_MATERIAL_CHANGE",
+    "UNKNOWN",
+]

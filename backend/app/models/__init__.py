@@ -30,6 +30,17 @@ from app.models.market_structure import (
     StructureStateSnapshot,
     SwingPoint,
 )
+from app.models.options_analysis import (
+    ContractSelectionCandidate,
+    ContractSelectionRun,
+    InstrumentMasterHistory,
+    OptionChainAnalysis,
+    OptionChainSnapshot,
+    OptionContractDerivedMetric,
+    OptionQuote,
+    OptionsComputationJob,
+    OptionsQualityReport,
+)
 from app.models.patterns import (
     DetectedPattern,
     PatternDefinitionModel,

@@ -146,3 +146,13 @@
   - Total `v1.0.1`: `12,162` patterns (`CONFIRMED` `6,965`, `INVALIDATED` `3,505`, `EXPIRED` `1,691`, `PENDING_CONFIRMATION` `1`; retests: `RETEST_CONFIRMED` `3,370`, `RETEST_EXPIRED` `2,952`, `RETEST_FAILED` `637`, `RETEST_PENDING` `6`, `NONE` `5,197`).
 - Verified `pytest -v` (`81 passed`), `vitest --run` (`5 test files, 6 tests passed`), and `vite build` (`4.78s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS live integration remains deferred, and Phase 8 has not started.
 - Applied Phase 7.1 API correctness patch: defaulted `/active`, `/history`, `/statistics`, and frontend requests to `pattern_version="1.0.1"`, fixed `as_of_timestamp` `invalidation_level` reconstruction for bearish-breakout neutral patterns in `reconstruct_as_of()` / `_serialize_cp()`, added `as_of_timestamp` support to `/statistics`, added final pre-publish cancellation check in `historical_replay.py`, and added API/frontend regression tests (`pytest -v`: `82 passed`, `vitest --run`: `5 files / 6 tests passed`, `vite build`: `4.45s`).
+
+## Phase 8 — Options Chain Analysis & Contract Selection Engine (Offline, `v1.0.0`)
+- Implemented Phase 8 options chain reconstruction, OI/buildup, PCR, Max Pain, BSM IV & Greeks, liquidity separation, hard-gate contract eligibility, and research ranking in `backend/app/services/options/`, configured via `configs/options_analysis.yaml` and `configs/contract_selection.yaml` (`v1.0.0`).
+- Generated and applied Alembic migration `3f0ae0b7447a` (`instrument_master_history`, `option_chain_snapshots`, `option_quotes`, `option_chain_analysis`, `option_contract_derived_metrics`, `contract_selection_runs`, `contract_selection_candidates`, `options_computation_jobs`, `options_quality_reports`), reusing existing `1,230,237` raw `market_candles` rows without duplicating OHLCV.
+- Executed full NIFTY historical EOD replay (`738` sessions, `2023-12-18` to `2026-12-16`, enforcing NIFTY spot overlap through `2026-11-09` and `18:00 IST` EOD availability):
+  - `1,230,237` contracts processed -> `13,284` expiry snapshots (`831` `COMPLETE`, `8,469` `PARTIAL`, `0` duplicates, `0` timestamp violations, `quality_audit_status="PASSED"`).
+  - Derived coverage: `591,223` IV/Greeks rows, `637,328` OI-change rows, `8,071` PCR snapshots, `8,072` Max Pain snapshots.
+  - Benchmark: `523.56s`, `155.44 MB` peak backend RAM, `125.42 MB` PostgreSQL storage delta.
+- Added `/api/v1/options/*` endpoints and frontend `/options` (`OptionsChain.jsx`) with missing-data `N/A` states, ATM highlighting, and research-only screening (`execution_authorized=false`, `confidence_probability=null`).
+- Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS live integration remains deferred, and Phase 9 has not started.

@@ -45,6 +45,9 @@ export default function MainLayout({ children }) {
               <NavLink to="/chart-patterns" className={navLinkClass}>
                 Chart Patterns
               </NavLink>
+              <NavLink to="/options" className={navLinkClass}>
+                Options Chain
+              </NavLink>
             </nav>
           </div>
 
