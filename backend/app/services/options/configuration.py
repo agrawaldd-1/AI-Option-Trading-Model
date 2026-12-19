@@ -75,6 +75,7 @@ class PricingConfig(BaseModel):
     iv_tolerance: float = Field(gt=0.0, le=1.0e-2)
     iv_max_iterations: int = Field(ge=10, le=500)
     min_time_to_expiry_years: float = Field(gt=0.0, le=0.01)
+    atm_max_distance_pct: float = Field(default=0.03, gt=0.0, le=0.25)
 
     @model_validator(mode="after")
     def validate_iv_bounds(self) -> "PricingConfig":
@@ -166,6 +167,13 @@ class RankingWeightsConfig(BaseModel):
 class RankingConfig(BaseModel):
     model_config = {"extra": "forbid"}
     target_delta_abs: float = Field(gt=0.0, lt=1.0)
+    delta_tolerance: float = Field(default=0.50, gt=0.0, le=1.0)
+    moneyness_band_pct: float = Field(default=0.05, gt=0.0, le=0.5)
+    volume_scale: float = Field(default=100000.0, gt=0.0)
+    oi_scale: float = Field(default=500000.0, gt=0.0)
+    iv_reference: float = Field(default=0.18, gt=0.0, le=2.0)
+    iv_tolerance: float = Field(default=0.50, gt=0.0, le=2.0)
+    theta_ratio_scale: float = Field(default=0.10, gt=0.0, le=1.0)
     weights: RankingWeightsConfig
 
 

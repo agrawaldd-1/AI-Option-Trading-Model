@@ -8,19 +8,22 @@ def compute_iv_surface_and_expected_move(
     contracts: list[CanonicalOptionContract],
     spot_price: float | None,
     time_to_expiry_years: float | None,
+    atm_max_distance_pct: float = 0.03,
 ) -> dict[str, Any]:
     """
-    Compute ATM IV, call/put IV difference, OTM put-call IV skew, and model-implied expected move.
-    Returns unavailable fields when spot, T, or IV are absent.
+    Compute ATM IV (with proximity check & one-sided vs two-sided label), call/put IV diff,
+    OTM put-call IV skew, and model-implied expected move.
     """
     with_iv = [c for c in contracts if c.implied_volatility is not None and c.implied_volatility > 0]
     if spot_price is None or spot_price <= 0 or not with_iv:
         return {
+            "atm_strike": None,
             "atm_iv": None,
+            "atm_iv_coverage": "UNAVAILABLE",
             "atm_call_iv": None,
             "atm_put_iv": None,
             "call_put_iv_diff": None,
-            "iv_skew_25_approx": None,
+            "iv_skew_otm_put_minus_call": None,
             "expected_move_points": None,
             "expected_move_pct": None,
             "assumptions": "MODEL_DEPENDENT_UNAVAILABLE",
@@ -28,6 +31,19 @@ def compute_iv_surface_and_expected_move(
 
     strikes = sorted({c.strike for c in with_iv})
     atm_strike = min(strikes, key=lambda k: abs(k - spot_price))
+    if abs(atm_strike - spot_price) / spot_price > atm_max_distance_pct:
+        return {
+            "atm_strike": None,
+            "atm_iv": None,
+            "atm_iv_coverage": "UNAVAILABLE_PROXIMITY",
+            "atm_call_iv": None,
+            "atm_put_iv": None,
+            "call_put_iv_diff": None,
+            "iv_skew_otm_put_minus_call": None,
+            "expected_move_points": None,
+            "expected_move_pct": None,
+            "assumptions": "ATM_STRIKE_OUTSIDE_MAX_DISTANCE",
+        }
     atm_ce = [c.implied_volatility for c in with_iv if c.strike == atm_strike and c.option_type == "CE"]
     atm_pe = [c.implied_volatility for c in with_iv if c.strike == atm_strike and c.option_type == "PE"]
 
@@ -36,9 +52,15 @@ def compute_iv_surface_and_expected_move(
     if atm_ce_iv is not None and atm_pe_iv is not None:
         atm_iv = 0.5 * (atm_ce_iv + atm_pe_iv)
         cp_diff = round(atm_ce_iv - atm_pe_iv, 6)
-    else:
-        atm_iv = atm_ce_iv if atm_ce_iv is not None else atm_pe_iv
+        atm_cov = "TWO_SIDED"
+    elif atm_ce_iv is not None:
+        atm_iv = atm_ce_iv
         cp_diff = None
+        atm_cov = "ONE_SIDED_CE"
+    else:
+        atm_iv = atm_pe_iv
+        cp_diff = None
+        atm_cov = "ONE_SIDED_PE" if atm_pe_iv is not None else "UNAVAILABLE"
 
     otm_pe = [c.implied_volatility for c in with_iv if c.option_type == "PE" and c.strike < spot_price * 0.98]
     otm_ce = [c.implied_volatility for c in with_iv if c.option_type == "CE" and c.strike > spot_price * 1.02]
@@ -53,6 +75,7 @@ def compute_iv_surface_and_expected_move(
     return {
         "atm_strike": atm_strike,
         "atm_iv": round(atm_iv, 6) if atm_iv is not None else None,
+        "atm_iv_coverage": atm_cov,
         "atm_call_iv": round(atm_ce_iv, 6) if atm_ce_iv is not None else None,
         "atm_put_iv": round(atm_pe_iv, 6) if atm_pe_iv is not None else None,
         "call_put_iv_diff": cp_diff,

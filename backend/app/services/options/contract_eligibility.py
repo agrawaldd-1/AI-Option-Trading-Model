@@ -1,8 +1,11 @@
+import math
 from datetime import date, datetime
 from typing import Literal
 
+from app.market_data.services.normalization import to_ist
 from app.services.options.base import EligibilityStatus, OperatingMode
 from app.services.options.configuration import EligibilityConfig
+from app.services.options.expiry_calendar import compute_expiry_timestamp_utc
 from app.services.options.liquidity import assess_contract_liquidity
 from app.services.options.schemas import CandidateEligibilityResult, CanonicalOptionContract
 
@@ -19,19 +22,21 @@ def evaluate_contract_eligibility(
 ) -> CandidateEligibilityResult:
     """
     Hard-gate contract eligibility engine.
+    Validates expiry and DTE strictly against decision_timestamp (never snapshot trading_date).
     Ranking scores never override hard gates.
-    Execution eligibility requires live contemporaneous quotes, verified lot_size, and known affordability.
     """
     reasons: list[str] = []
+    decision_date_ist = to_ist(decision_timestamp).date()
+    expiry_close_utc = compute_expiry_timestamp_utc(contract.expiry)
 
     if contract.underlying not in cfg.allowed_underlyings:
         reasons.append(f"UNSUPPORTED_UNDERLYING:{contract.underlying}")
     if contract.option_type != requested_option_type:
         reasons.append(f"OPTION_TYPE_MISMATCH:{contract.option_type}!={requested_option_type}")
-    if cfg.require_unexpired and contract.expiry < trading_date:
+    if cfg.require_unexpired and (contract.expiry < decision_date_ist or decision_timestamp >= expiry_close_utc):
         reasons.append("CONTRACT_EXPIRED")
 
-    dte = (contract.expiry - trading_date).days
+    dte = (contract.expiry - decision_date_ist).days
     if dte < cfg.min_days_to_expiry or dte > cfg.max_days_to_expiry:
         reasons.append(f"DTE_OUT_OF_RANGE:{dte}")
 
@@ -39,7 +44,7 @@ def evaluate_contract_eligibility(
         reasons.append("CONTRACT_NOT_YET_AVAILABLE")
 
     premium = contract.last_traded_price
-    if cfg.require_positive_premium and (premium is None or premium <= 0.0):
+    if cfg.require_positive_premium and (premium is None or not math.isfinite(premium) or premium <= 0.0):
         reasons.append("NO_VALID_TRADED_PREMIUM")
 
     if contract.volume is None or contract.volume < cfg.min_volume_eod:
@@ -47,14 +52,14 @@ def evaluate_contract_eligibility(
     if contract.open_interest is None or contract.open_interest < cfg.min_open_interest:
         reasons.append(f"INSUFFICIENT_OPEN_INTEREST:{contract.open_interest}")
 
-    if contract.delta is None:
+    if contract.delta is None or not math.isfinite(contract.delta):
         reasons.append("DELTA_UNAVAILABLE")
     else:
         abs_d = abs(contract.delta)
         if abs_d < cfg.min_delta_abs or abs_d > cfg.max_delta_abs:
             reasons.append(f"DELTA_OUT_OF_RANGE:{abs_d:.3f}")
 
-    if contract.implied_volatility is None:
+    if contract.implied_volatility is None or not math.isfinite(contract.implied_volatility):
         reasons.append("IV_UNAVAILABLE")
     elif contract.implied_volatility < cfg.min_iv or contract.implied_volatility > cfg.max_iv:
         reasons.append(f"IV_OUT_OF_RANGE:{contract.implied_volatility:.3f}")

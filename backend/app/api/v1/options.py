@@ -18,13 +18,14 @@ from app.models.options_analysis import (
     OptionsQualityReport,
 )
 from app.repositories.options_analysis import OptionsAnalysisRepository
+from app.market_data.services.normalization import to_ist
 from app.services.options.base import OperatingMode
 from app.services.options.chain_builder import build_chain_snapshot, build_eod_contract
 from app.services.options.configuration import (
     load_contract_selection_config,
     load_options_analysis_config,
 )
-from app.services.options.contract_selector import select_option_contract
+from app.services.options.contract_selector import select_best_across_snapshots, select_option_contract
 from app.services.options.engine import enrich_and_analyze_chain
 from app.services.options.expiry_calendar import classify_expiry_from_recorded_expiries
 from app.services.options.historical_access import (
@@ -69,11 +70,14 @@ def _resolve_snapshot_row(
     expiry: date | None,
     as_of_timestamp: datetime | None,
     configuration_version: str,
+    dataset_version: str | None = None,
 ) -> OptionChainSnapshot | None:
     stmt = select(OptionChainSnapshot).where(
         OptionChainSnapshot.underlying == underlying,
         OptionChainSnapshot.configuration_version == configuration_version,
     )
+    if dataset_version is not None:
+        stmt = stmt.where(OptionChainSnapshot.dataset_version == dataset_version)
     if as_of_timestamp is not None:
         stmt = stmt.where(OptionChainSnapshot.available_at <= as_of_timestamp)
     if trading_date is not None:
@@ -87,6 +91,8 @@ def _resolve_snapshot_row(
 @router.get("/coverage")
 def get_options_coverage(
     underlying: str = "NIFTY",
+    configuration_version: str = "1.0.1",
+    dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     raw_cnt = db.execute(
@@ -94,30 +100,40 @@ def get_options_coverage(
         .join(Instrument, Instrument.id == MarketCandle.instrument_id)
         .where(Instrument.instrument_type == "OPTION", Instrument.underlying == underlying, MarketCandle.timeframe == "1d")
     ).scalar_one()
-    snap_cnt = db.execute(select(func.count(OptionChainSnapshot.id)).where(OptionChainSnapshot.underlying == underlying)).scalar_one()
+    snap_flt = [
+        OptionChainSnapshot.underlying == underlying,
+        OptionChainSnapshot.configuration_version == configuration_version,
+    ]
+    if dataset_version is not None:
+        snap_flt.append(OptionChainSnapshot.dataset_version == dataset_version)
+    snap_cnt = db.execute(select(func.count(OptionChainSnapshot.id)).where(*snap_flt)).scalar_one()
     complete_cnt = db.execute(
-        select(func.count(OptionChainSnapshot.id)).where(
-            OptionChainSnapshot.underlying == underlying, OptionChainSnapshot.coverage_status == "COMPLETE"
-        )
+        select(func.count(OptionChainSnapshot.id)).where(*snap_flt, OptionChainSnapshot.coverage_status == "COMPLETE")
     ).scalar_one()
     partial_cnt = db.execute(
-        select(func.count(OptionChainSnapshot.id)).where(
-            OptionChainSnapshot.underlying == underlying, OptionChainSnapshot.coverage_status == "PARTIAL"
-        )
+        select(func.count(OptionChainSnapshot.id)).where(*snap_flt, OptionChainSnapshot.coverage_status == "PARTIAL")
+    ).scalar_one()
+    unknown_cnt = db.execute(
+        select(func.count(OptionChainSnapshot.id)).where(*snap_flt, OptionChainSnapshot.coverage_status == "UNKNOWN")
+    ).scalar_one()
+    unavail_cnt = db.execute(
+        select(func.count(OptionChainSnapshot.id)).where(*snap_flt, OptionChainSnapshot.coverage_status == "UNAVAILABLE")
     ).scalar_one()
     min_max = db.execute(
-        select(func.min(OptionChainSnapshot.trading_date), func.max(OptionChainSnapshot.trading_date)).where(
-            OptionChainSnapshot.underlying == underlying
-        )
+        select(func.min(OptionChainSnapshot.trading_date), func.max(OptionChainSnapshot.trading_date)).where(*snap_flt)
     ).one()
     return {
         "underlying": underlying,
+        "configuration_version": configuration_version,
+        "dataset_version": dataset_version,
         "operating_mode": "HISTORICAL_EOD_RESEARCH",
         "live_quotes_available": False,
         "raw_eod_records": int(raw_cnt),
         "reconstructed_snapshots": int(snap_cnt),
         "complete_chains": int(complete_cnt),
         "partial_chains": int(partial_cnt),
+        "unknown_chains": int(unknown_cnt),
+        "unavailable_chains": int(unavail_cnt),
         "earliest_trading_date": min_max[0].isoformat() if min_max[0] else None,
         "latest_trading_date": min_max[1].isoformat() if min_max[1] else None,
     }
@@ -128,13 +144,16 @@ def get_options_expiries(
     underlying: str = "NIFTY",
     trading_date: date | None = None,
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
+    dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     stmt = select(OptionChainSnapshot.expiry).where(
         OptionChainSnapshot.underlying == underlying,
         OptionChainSnapshot.configuration_version == configuration_version,
     )
+    if dataset_version is not None:
+        stmt = stmt.where(OptionChainSnapshot.dataset_version == dataset_version)
     if trading_date is not None:
         stmt = stmt.where(OptionChainSnapshot.trading_date == trading_date)
     if as_of_timestamp is not None:
@@ -142,6 +161,7 @@ def get_options_expiries(
     expiries = sorted(set(db.execute(stmt).scalars().all()))
     return {
         "underlying": underlying,
+        "configuration_version": configuration_version,
         "count": len(expiries),
         "items": [
             {"expiry": e.isoformat(), "classification": classify_expiry_from_recorded_expiries(e, expiries)}
@@ -159,10 +179,13 @@ def get_options_chain(
     min_strike: float | None = None,
     max_strike: float | None = None,
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
+    dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    snap = _resolve_snapshot_row(db, underlying, trading_date, expiry, as_of_timestamp, configuration_version)
+    snap = _resolve_snapshot_row(
+        db, underlying, trading_date, expiry, as_of_timestamp, configuration_version, dataset_version
+    )
     if snap is None:
         return {
             "snapshot": None,
@@ -351,11 +374,14 @@ def _get_analysis_row(
     expiry: date | None,
     as_of_timestamp: datetime | None,
     configuration_version: str,
+    dataset_version: str | None = None,
 ) -> OptionChainAnalysis | None:
     stmt = select(OptionChainAnalysis).where(
         OptionChainAnalysis.underlying == underlying,
         OptionChainAnalysis.configuration_version == configuration_version,
     )
+    if dataset_version is not None:
+        stmt = stmt.where(OptionChainAnalysis.dataset_version == dataset_version)
     if as_of_timestamp is not None:
         stmt = stmt.where(OptionChainAnalysis.available_at <= as_of_timestamp)
     if trading_date is not None:
@@ -371,10 +397,11 @@ def get_options_analysis(
     trading_date: date | None = None,
     expiry: date | None = None,
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
+    dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    row = _get_analysis_row(db, underlying, trading_date, expiry, as_of_timestamp, configuration_version)
+    row = _get_analysis_row(db, underlying, trading_date, expiry, as_of_timestamp, configuration_version, dataset_version)
     if row is None:
         return {"item": None}
     return {
@@ -382,6 +409,8 @@ def get_options_analysis(
             "trading_date": row.trading_date.isoformat(),
             "expiry": row.expiry.isoformat(),
             "available_at": row.available_at.isoformat(),
+            "configuration_version": row.configuration_version,
+            "dataset_version": row.dataset_version,
             "total_call_oi": row.total_call_oi,
             "total_put_oi": row.total_put_oi,
             "pcr_oi": row.pcr_oi,
@@ -403,7 +432,8 @@ def get_options_pcr(
     underlying: str = "NIFTY",
     expiry: date | None = None,
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
+    dataset_version: str | None = None,
     limit: int = Query(default=60, ge=1, le=500),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -411,6 +441,8 @@ def get_options_pcr(
         OptionChainAnalysis.underlying == underlying,
         OptionChainAnalysis.configuration_version == configuration_version,
     )
+    if dataset_version is not None:
+        stmt = stmt.where(OptionChainAnalysis.dataset_version == dataset_version)
     if expiry:
         stmt = stmt.where(OptionChainAnalysis.expiry == expiry)
     if as_of_timestamp:
@@ -426,6 +458,7 @@ def get_options_pcr(
                 "pcr_volume": r.pcr_volume,
                 "near_atm_pcr_oi": r.near_atm_pcr_oi,
                 "pcr_oi_change": r.pcr_oi_change,
+                "dataset_version": r.dataset_version,
             }
             for r in rows
         ],
@@ -438,10 +471,11 @@ def get_options_max_pain(
     trading_date: date | None = None,
     expiry: date | None = None,
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
+    dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    row = _get_analysis_row(db, underlying, trading_date, expiry, as_of_timestamp, configuration_version)
+    row = _get_analysis_row(db, underlying, trading_date, expiry, as_of_timestamp, configuration_version, dataset_version)
     if row is None:
         return {"max_pain_strike": None, "status": "UNAVAILABLE", "payout_curve": []}
     return {
@@ -449,6 +483,7 @@ def get_options_max_pain(
         "expiry": row.expiry.isoformat(),
         "max_pain_strike": float(row.max_pain_strike) if row.max_pain_strike is not None else None,
         "status": row.max_pain_status,
+        "dataset_version": row.dataset_version,
         "payout_curve": row.max_pain_curve_json,
     }
 
@@ -459,10 +494,11 @@ def get_options_oi_distribution(
     trading_date: date | None = None,
     expiry: date | None = None,
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
+    dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    row = _get_analysis_row(db, underlying, trading_date, expiry, as_of_timestamp, configuration_version)
+    row = _get_analysis_row(db, underlying, trading_date, expiry, as_of_timestamp, configuration_version, dataset_version)
     if row is None:
         return {"concentration": None}
     return {
@@ -470,6 +506,7 @@ def get_options_oi_distribution(
         "expiry": row.expiry.isoformat(),
         "total_call_oi": row.total_call_oi,
         "total_put_oi": row.total_put_oi,
+        "dataset_version": row.dataset_version,
         "concentration": row.concentration_json,
     }
 
@@ -479,13 +516,16 @@ def get_options_iv_surface(
     underlying: str = "NIFTY",
     trading_date: date | None = None,
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
+    dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     stmt = select(OptionChainAnalysis).where(
         OptionChainAnalysis.underlying == underlying,
         OptionChainAnalysis.configuration_version == configuration_version,
     )
+    if dataset_version is not None:
+        stmt = stmt.where(OptionChainAnalysis.dataset_version == dataset_version)
     if as_of_timestamp:
         stmt = stmt.where(OptionChainAnalysis.available_at <= as_of_timestamp)
     if trading_date:
@@ -503,6 +543,7 @@ def get_options_iv_surface(
                 "atm_iv": r.atm_iv,
                 "expected_move_points": r.expected_move_points,
                 "iv_surface": r.iv_surface_json,
+                "dataset_version": r.dataset_version,
             }
             for r in rows
         ],
@@ -515,10 +556,13 @@ def get_options_greeks(
     trading_date: date | None = None,
     expiry: date | None = None,
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
+    dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    snap = _resolve_snapshot_row(db, underlying, trading_date, expiry, as_of_timestamp, configuration_version)
+    snap = _resolve_snapshot_row(
+        db, underlying, trading_date, expiry, as_of_timestamp, configuration_version, dataset_version
+    )
     if snap is None:
         return {"count": 0, "items": []}
     rows = list(
@@ -650,16 +694,28 @@ def select_contract_endpoint(
             execution_authorized=False,
         )
 
-    target_expiry = req.expiry
-    if target_expiry is None:
-        target_expiry = db.execute(
-            select(func.min(OptionChainSnapshot.expiry)).where(
-                OptionChainSnapshot.underlying == req.underlying,
-                OptionChainSnapshot.trading_date == t_date,
-                OptionChainSnapshot.expiry >= t_date,
+    decision_date_ist = to_ist(req.decision_timestamp).date()
+    if req.expiry is not None:
+        expiries_to_eval = [req.expiry]
+    else:
+        expiries_to_eval = sorted(
+            set(
+                db.execute(
+                    select(OptionChainSnapshot.expiry).where(
+                        OptionChainSnapshot.underlying == req.underlying,
+                        OptionChainSnapshot.trading_date == t_date,
+                        OptionChainSnapshot.expiry >= decision_date_ist,
+                        OptionChainSnapshot.configuration_version == opt_cfg.version,
+                    )
+                )
+                .scalars()
+                .all()
             )
-        ).scalar_one_or_none()
-        if target_expiry is None:
+        )
+        expiries_to_eval = [
+            e for e in expiries_to_eval if (e - decision_date_ist).days <= sel_cfg.eligibility.max_days_to_expiry
+        ]
+        if not expiries_to_eval:
             return ContractSelectionResponse(
                 selection_status="NO_ELIGIBLE_CONTRACT",
                 operating_mode=req.operating_mode,
@@ -697,7 +753,7 @@ def select_contract_endpoint(
             .where(
                 Instrument.instrument_type == "OPTION",
                 Instrument.underlying == req.underlying,
-                Instrument.expiry_date == target_expiry,
+                Instrument.expiry_date.in_(expiries_to_eval),
                 MarketCandle.timeframe == "1d",
                 func.date(func.timezone("Asia/Kolkata", MarketCandle.timestamp)) == t_date,
                 MarketCandle.quality_status == "VALID",
@@ -705,8 +761,9 @@ def select_contract_endpoint(
         ).all()
     )
 
-    contracts = [
-        build_eod_contract(
+    by_exp: dict[date, list[Any]] = {}
+    for r in raw_rows:
+        c_obj = build_eod_contract(
             underlying=req.underlying,
             instrument_id=int(r[0]),
             provider_instrument_id=r[1],
@@ -728,22 +785,28 @@ def select_contract_endpoint(
             config=opt_cfg,
             is_lagged_context=is_lagged,
         )
-        for r in raw_rows
-    ]
-    snap = build_chain_snapshot(
-        contracts=contracts,
-        underlying=req.underlying,
-        trading_date=t_date,
-        expiry=target_expiry,
-        config=opt_cfg,
-        operating_mode=req.operating_mode,
-        spot_price=spot_price,
-        spot_available_at=spot_avail,
-        is_lagged_context=is_lagged,
-    )
-    analyzed = enrich_and_analyze_chain(snap, opt_cfg)
-    resp = select_option_contract(
-        analyzed["snapshot"],
+        by_exp.setdefault(r[2], []).append(c_obj)
+
+    analyzed_snaps = []
+    for exp_d in expiries_to_eval:
+        c_list = by_exp.get(exp_d, [])
+        if not c_list:
+            continue
+        snap = build_chain_snapshot(
+            contracts=c_list,
+            underlying=req.underlying,
+            trading_date=t_date,
+            expiry=exp_d,
+            config=opt_cfg,
+            operating_mode=req.operating_mode,
+            spot_price=spot_price,
+            spot_available_at=spot_avail,
+            is_lagged_context=is_lagged,
+        )
+        analyzed_snaps.append(enrich_and_analyze_chain(snap, opt_cfg)["snapshot"])
+
+    resp = select_best_across_snapshots(
+        analyzed_snaps,
         requested_option_type=req.requested_option_type,
         decision_timestamp=req.decision_timestamp,
         cfg=sel_cfg,

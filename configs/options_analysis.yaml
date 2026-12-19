@@ -1,4 +1,4 @@
-version: "1.0.0"
+version: "1.0.1"
 underlying: "NIFTY"
 source_versions:
   market_data: "v1"
@@ -47,3 +47,4 @@ pricing:
   iv_tolerance: 1.0e-6
   iv_max_iterations: 100
   min_time_to_expiry_years: 1.0e-5
+  atm_max_distance_pct: 0.03

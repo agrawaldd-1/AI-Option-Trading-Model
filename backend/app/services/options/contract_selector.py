@@ -26,11 +26,11 @@ def _score_candidate(
     w = cfg.ranking.weights
     target_d = cfg.ranking.target_delta_abs
 
-    delta_score = 1.0 - min(1.0, abs((abs(contract.delta) if contract.delta is not None else target_d) - target_d) / 0.5)
+    delta_score = 1.0 - min(1.0, abs((abs(contract.delta) if contract.delta is not None else target_d) - target_d) / cfg.ranking.delta_tolerance)
 
     if spot_price and spot_price > 0:
         dist_pct = abs(contract.strike - spot_price) / spot_price
-        moneyness_score = max(0.0, 1.0 - min(1.0, dist_pct / 0.05))
+        moneyness_score = max(0.0, 1.0 - min(1.0, dist_pct / cfg.ranking.moneyness_band_pct))
     else:
         moneyness_score = 0.5
 
@@ -41,15 +41,15 @@ def _score_candidate(
     else:
         spread_score = 0.0
 
-    vol_score = min(1.0, (contract.volume or 0) / 100000.0)
-    oi_score = min(1.0, (contract.open_interest or 0) / 500000.0)
+    vol_score = min(1.0, (contract.volume or 0) / cfg.ranking.volume_scale)
+    oi_score = min(1.0, (contract.open_interest or 0) / cfg.ranking.oi_scale)
 
-    iv = contract.implied_volatility or 0.20
-    iv_score = max(0.0, 1.0 - min(1.0, abs(iv - 0.18) / 0.50))
+    iv = contract.implied_volatility if contract.implied_volatility is not None else cfg.ranking.iv_reference
+    iv_score = max(0.0, 1.0 - min(1.0, abs(iv - cfg.ranking.iv_reference) / cfg.ranking.iv_tolerance))
 
     prem = contract.last_traded_price or 1.0
     theta_ratio = abs(contract.theta or 0.0) / max(prem, 1.0)
-    theta_score = max(0.0, 1.0 - min(1.0, theta_ratio / 0.10))
+    theta_score = max(0.0, 1.0 - min(1.0, theta_ratio / cfg.ranking.theta_ratio_scale))
 
     dte = max(0, (contract.expiry - trading_date).days)
     dte_score = min(1.0, dte / max(1, cfg.eligibility.max_days_to_expiry))
@@ -142,7 +142,7 @@ def select_option_contract(
             execution_authorized=False,
         )
 
-    eligible.sort(key=lambda r: (r.research_score or 0.0), reverse=True)
+    eligible.sort(key=lambda r: (r.research_score or 0.0, -r.instrument_id), reverse=True)
     top = eligible[:max_candidates]
     sel_status: SelectionStatus = (
         "EXECUTION_ELIGIBLE"
@@ -167,5 +167,88 @@ def select_option_contract(
         confidence_probability=None,
         configuration_version=cfg.version,
         dataset_version=snapshot.dataset_version,
+        execution_authorized=False,
+    )
+
+
+def select_best_across_snapshots(
+    snapshots: list[CanonicalOptionChainSnapshot],
+    *,
+    requested_option_type: Literal["CE", "PE"],
+    decision_timestamp: datetime,
+    cfg: ContractSelectionConfig,
+    account_capital: float | None = None,
+    max_candidates: int = 10,
+) -> ContractSelectionResponse:
+    """Evaluate all available eligible expiries rather than forcing only the nearest expiry."""
+    if not snapshots:
+        return ContractSelectionResponse(
+            selection_status="DATA_UNAVAILABLE",
+            operating_mode="HISTORICAL_EOD_RESEARCH",
+            underlying=cfg.underlying,
+            requested_option_type=requested_option_type,
+            decision_timestamp=decision_timestamp,
+            rejection_reasons=["NO_ELIGIBLE_EXPIRY_SNAPSHOTS"],
+            confidence_probability=None,
+            configuration_version=cfg.version,
+            execution_authorized=False,
+        )
+
+    all_eligible: list[CandidateEligibilityResult] = []
+    agg_reasons: list[str] = []
+    for snap in snapshots:
+        resp = select_option_contract(
+            snap,
+            requested_option_type=requested_option_type,
+            decision_timestamp=decision_timestamp,
+            cfg=cfg,
+            account_capital=account_capital,
+            max_candidates=max_candidates,
+        )
+        all_eligible.extend(resp.research_candidates)
+        for r in resp.rejection_reasons:
+            if r not in agg_reasons:
+                agg_reasons.append(r)
+
+    base_snap = snapshots[0]
+    if not all_eligible:
+        return ContractSelectionResponse(
+            selection_status="NO_ELIGIBLE_CONTRACT",
+            operating_mode=base_snap.operating_mode,
+            underlying=base_snap.underlying,
+            requested_option_type=requested_option_type,
+            decision_timestamp=decision_timestamp,
+            snapshot_available_at=base_snap.available_at,
+            selected_contract=None,
+            research_candidates=[],
+            rejection_reasons=agg_reasons[:20],
+            confidence_probability=None,
+            configuration_version=cfg.version,
+            dataset_version=base_snap.dataset_version,
+            execution_authorized=False,
+        )
+
+    all_eligible.sort(key=lambda r: (r.research_score or 0.0, -r.instrument_id), reverse=True)
+    top = all_eligible[:max_candidates]
+    sel_status: SelectionStatus = (
+        "EXECUTION_ELIGIBLE"
+        if top[0].eligibility_status == "EXECUTION_ELIGIBLE"
+        else "RESEARCH_CANDIDATES_AVAILABLE"
+    )
+    return ContractSelectionResponse(
+        selection_status=sel_status,
+        operating_mode=base_snap.operating_mode,
+        underlying=base_snap.underlying,
+        requested_option_type=requested_option_type,
+        decision_timestamp=decision_timestamp,
+        snapshot_available_at=base_snap.available_at,
+        selected_contract=top[0],
+        research_candidates=top,
+        rejection_reasons=["CONTEMPORANEOUS_INTRADAY_QUOTE_UNAVAILABLE"]
+        if base_snap.operating_mode == "HISTORICAL_EOD_RESEARCH"
+        else [],
+        confidence_probability=None,
+        configuration_version=cfg.version,
+        dataset_version=base_snap.dataset_version,
         execution_authorized=False,
     )

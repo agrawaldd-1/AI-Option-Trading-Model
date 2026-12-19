@@ -90,9 +90,18 @@ def run_options_historical_replay(
         if max_sessions is not None:
             ts_rows = ts_rows[:max_sessions]
 
-        # Content-sensitive dataset identity
-        cnt_row = db.execute(
-            select(func.count(MarketCandle.id))
+        # Content-sensitive dataset identity covering raw option observations, NIFTY spot inputs, source versions, and config hash
+        h = hashlib.sha256()
+        h.update(f"{underlying}:{cfg.version}:{cfg.config_hash}:{cfg.source_versions.market_data}:{cfg.source_versions.features}".encode("utf-8"))
+        opt_stream = (
+            select(
+                MarketCandle.instrument_id,
+                MarketCandle.timestamp,
+                MarketCandle.close,
+                MarketCandle.settlement_price,
+                MarketCandle.volume,
+                MarketCandle.open_interest,
+            )
             .join(Instrument, Instrument.id == MarketCandle.instrument_id)
             .where(
                 Instrument.instrument_type == "OPTION",
@@ -100,11 +109,11 @@ def run_options_historical_replay(
                 MarketCandle.timeframe == "1d",
                 MarketCandle.quality_status == "VALID",
             )
-        ).scalar_one()
-        ds_hash = hashlib.sha256(
-            f"{underlying}:{cfg.version}:{len(ts_rows)}:{cnt_row}".encode("utf-8")
-        ).hexdigest()[:12]
-        dataset_version = f"pg_opt_{ds_hash}"
+            .order_by(MarketCandle.timestamp.asc(), MarketCandle.instrument_id.asc())
+            .execution_options(yield_per=50000)
+        )
+        for r in db.execute(opt_stream):
+            h.update(f"|{r[0]},{r[1].isoformat()},{r[2]},{r[3]},{r[4]},{r[5]}".encode("utf-8"))
 
         # 2. Load NIFTY 50 1d spot close map (actual overlapping coverage only)
         spot_rows = list(
@@ -119,6 +128,9 @@ def run_options_historical_replay(
                 .order_by(MarketCandle.timestamp.asc())
             ).all()
         )
+        for sr in spot_rows:
+            h.update(f"|SPOT:{sr[0].isoformat()},{sr[1]}".encode("utf-8"))
+        dataset_version = f"pg_opt_{h.hexdigest()[:12]}"
         spot_by_date: dict[date, tuple[float, datetime]] = {
             to_ist(r[0]).date(): (float(r[1]), r[0]) for r in spot_rows
         }

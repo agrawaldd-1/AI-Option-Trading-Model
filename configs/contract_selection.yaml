@@ -1,4 +1,4 @@
-version: "1.0.0"
+version: "1.0.1"
 underlying: "NIFTY"
 
 eligibility:
@@ -22,6 +22,13 @@ eligibility:
 
 ranking:
   target_delta_abs: 0.45
+  delta_tolerance: 0.50
+  moneyness_band_pct: 0.05
+  volume_scale: 100000.0
+  oi_scale: 500000.0
+  iv_reference: 0.18
+  iv_tolerance: 0.50
+  theta_ratio_scale: 0.10
   weights:
     delta_suitability: 0.25
     moneyness: 0.15

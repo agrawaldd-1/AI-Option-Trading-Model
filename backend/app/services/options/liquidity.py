@@ -77,10 +77,13 @@ def assess_contract_liquidity(
             issues=issues,
         )
 
-    if (contract.bid_quantity is not None and contract.bid_quantity <= 0) or (
-        contract.ask_quantity is not None and contract.ask_quantity <= 0
+    if (
+        contract.bid_quantity is None
+        or contract.bid_quantity <= 0
+        or contract.ask_quantity is None
+        or contract.ask_quantity <= 0
     ):
-        issues.append("ZERO_EXECUTABLE_QUANTITY")
+        issues.append("MISSING_OR_NON_POSITIVE_EXECUTABLE_QUANTITY")
 
     mid = 0.5 * (bid + ask)
     abs_spread = ask - bid
@@ -93,8 +96,18 @@ def assess_contract_liquidity(
             is_fresh = False
             issues.append(f"STALE_QUOTE_AGE_{int(age)}S")
 
-    has_valid_qty = (contract.bid_quantity or 1) > 0 and (contract.ask_quantity or 1) > 0
-    has_exec_quote = rel_spread is not None and is_fresh and has_valid_qty and "ZERO_EXECUTABLE_QUANTITY" not in issues
+    has_valid_qty = (
+        contract.bid_quantity is not None
+        and contract.bid_quantity > 0
+        and contract.ask_quantity is not None
+        and contract.ask_quantity > 0
+    )
+    has_exec_quote = (
+        rel_spread is not None
+        and is_fresh
+        and has_valid_qty
+        and "MISSING_OR_NON_POSITIVE_EXECUTABLE_QUANTITY" not in issues
+    )
     return LiquidityAssessment(
         mode=operating_mode,
         eod_volume=contract.volume,

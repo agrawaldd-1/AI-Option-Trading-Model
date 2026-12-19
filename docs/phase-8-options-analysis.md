@@ -1,7 +1,7 @@
 # Phase 8 — Options Chain Analysis & Contract Selection Engine
 
 ## Architecture
-- **Configuration (`configs/options_analysis.yaml`, `configs/contract_selection.yaml`, `v1.0.0`):** Strict Pydantic `extra="forbid"` configs with startup validation.
+- **Configuration (`configs/options_analysis.yaml`, `configs/contract_selection.yaml`, `v1.0.1`):** Strict Pydantic `extra="forbid"` configs with startup validation.
 - **Operating Modes:**
   - `HISTORICAL_EOD_RESEARCH`: Reconstructs expiry-wise daily option chains from existing PostgreSQL `market_candles` (`1,230,237` rows across `738` sessions, `2023-12-18` to `2026-12-16`) without duplicating raw OHLCV data. Enforces `18:00 IST` EOD publication availability and overlapping NIFTY spot coverage (`2021-01-01` to `2026-11-09`).
   - `LIVE_QUOTE_ANALYSIS`: Schema-ready (`option_quotes`), disabled (`live_quote_enabled: false`) while FYERS live integration is deferred.

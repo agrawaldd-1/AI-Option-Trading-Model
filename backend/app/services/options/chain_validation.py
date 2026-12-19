@@ -16,11 +16,21 @@ def validate_option_contract_record(c: CanonicalOptionContract, trading_date: da
     if c.option_type not in ("CE", "PE"):
         issues.append(f"invalid_option_type:{c.provider_instrument_id}")
 
+    if c.available_at < c.exchange_timestamp:
+        issues.append(f"invalid_availability_before_exchange:{c.provider_instrument_id}")
+
     ohlc = [c.open, c.high, c.low, c.close]
     if all(v is not None for v in ohlc):
         o, h, l, cl = float(c.open), float(c.high), float(c.low), float(c.close)  # type: ignore[arg-type]
+        is_zero_vol_settlement = (c.volume == 0) and (
+            c.tradability_status == "NO_TRADES" or (o == 0.0 and h == 0.0 and l == 0.0)
+        )
         if not all(math.isfinite(v) for v in (o, h, l, cl)) or o < 0 or h < 0 or l < 0 or cl < 0:
             issues.append(f"invalid_ohlc_negative_or_nan:{c.provider_instrument_id}")
+        elif is_zero_vol_settlement:
+            # Phase 3 daily_options_eod semantics: open=high=low=0 with valid non-negative close/settlement
+            if not (o == 0.0 and h == 0.0 and l == 0.0) and (h < max(o, cl) or l > min(o, cl) or h < l):
+                issues.append(f"invalid_ohlc_bounds:{c.provider_instrument_id}")
         elif h < max(o, cl) or l > min(o, cl) or h < l:
             issues.append(f"invalid_ohlc_bounds:{c.provider_instrument_id}")
 
@@ -46,8 +56,8 @@ def validate_and_deduplicate_chain(
         return [], "UNAVAILABLE", ["empty_chain"]
 
     issues: list[str] = []
-    seen_keys: set[tuple[date, float, str]] = set()
-    valid: list[CanonicalOptionContract] = []
+    by_key: dict[tuple[date, float, str], CanonicalOptionContract] = {}
+    conflicting_keys: set[tuple[date, float, str]] = set()
 
     for c in contracts:
         c_issues = validate_option_contract_record(c, trading_date)
@@ -55,11 +65,26 @@ def validate_and_deduplicate_chain(
             issues.extend(c_issues)
             continue
         key = (c.expiry, round(c.strike, 4), c.option_type)
-        if key in seen_keys:
-            issues.append(f"duplicate_contract:{c.expiry.isoformat()}:{c.strike}:{c.option_type}")
+        if key in conflicting_keys:
             continue
-        seen_keys.add(key)
-        valid.append(c)
+        if key in by_key:
+            prev = by_key[key]
+            same = (
+                prev.close == c.close
+                and prev.settlement_price == c.settlement_price
+                and prev.volume == c.volume
+                and prev.open_interest == c.open_interest
+            )
+            if same:
+                issues.append(f"duplicate_contract:{c.expiry.isoformat()}:{c.strike}:{c.option_type}")
+            else:
+                issues.append(f"conflicting_duplicate_contract:{c.expiry.isoformat()}:{c.strike}:{c.option_type}")
+                conflicting_keys.add(key)
+                by_key.pop(key, None)
+            continue
+        by_key[key] = c
+
+    valid = list(by_key.values())
 
     if not valid:
         return [], "UNAVAILABLE", issues

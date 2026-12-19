@@ -1,9 +1,10 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.market_data.services.normalization import to_ist
+from app.market_data.services.trading_calendar import list_expected_trading_days
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
 from app.services.options.configuration import OptionsAnalysisConfig
@@ -19,6 +20,7 @@ def get_point_in_time_eod_date(
 ) -> tuple[date | None, bool]:
     """
     Resolve the latest EOD trading date whose EOD data (available_at = 18:00 IST) is <= as_of_timestamp.
+    Enforces max_eod_lagged_sessions using the NSE trading calendar.
     Same-day EOD data is strictly inaccessible before 18:00 IST.
     Returns (trading_date, is_lagged_context).
     """
@@ -52,8 +54,12 @@ def get_point_in_time_eod_date(
         )
         if avail <= as_of_timestamp:
             is_lagged = d < today_ist
-            if is_lagged and not allow_lagged_context:
-                return None, False
+            if is_lagged:
+                if not allow_lagged_context:
+                    return None, False
+                lag_sessions = len(list_expected_trading_days(d + timedelta(days=1), today_ist))
+                if lag_sessions > config.quote_staleness.max_eod_lagged_sessions:
+                    return None, False
             return d, is_lagged
     return None, False
 

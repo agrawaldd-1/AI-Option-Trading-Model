@@ -24,6 +24,8 @@ def enrich_and_analyze_chain(
     and compute expiry-level OI, concentration, PCR, Max Pain, and expected move.
     """
     pricing_cfg = config.pricing
+    if pricing_cfg.model != "BLACK_SCHOLES_MERTON":
+        raise ValueError(f"Unsupported pricing model configuration: {pricing_cfg.model}")
     expiry_utc = compute_expiry_timestamp_utc(
         snapshot.expiry,
         pricing_cfg.expiry_close_ist_hour,
@@ -127,11 +129,12 @@ def enrich_and_analyze_chain(
     concentration = compute_oi_concentration(enriched_contracts, per_contract_oi, spot, config.oi_analysis)
 
     prev_comparable = True
-    if prev_snapshot is not None and prev_snapshot.strike_count > 0:
-        ratio = min(enriched_snap.strike_count, prev_snapshot.strike_count) / max(
-            enriched_snap.strike_count, prev_snapshot.strike_count
-        )
-        prev_comparable = ratio >= config.pcr.min_coverage_ratio_for_comparison
+    if prev_snapshot is not None:
+        curr_strikes = {round(c.strike, 4) for c in enriched_contracts}
+        prev_strikes = {round(c.strike, 4) for c in prev_snapshot.contracts}
+        union_cnt = len(curr_strikes | prev_strikes)
+        overlap_ratio = (len(curr_strikes & prev_strikes) / union_cnt) if union_cnt > 0 else 0.0
+        prev_comparable = overlap_ratio >= config.pcr.min_coverage_ratio_for_comparison
 
     pcr = compute_pcr_metrics(
         enriched_contracts,
@@ -142,7 +145,10 @@ def enrich_and_analyze_chain(
     )
     max_pain = compute_max_pain(enriched_contracts, enriched_snap.coverage_status, spot)
     iv_surface = compute_iv_surface_and_expected_move(
-        enriched_contracts, spot, t_years if has_valid_t else None
+        enriched_contracts,
+        spot,
+        t_years if has_valid_t else None,
+        atm_max_distance_pct=pricing_cfg.atm_max_distance_pct,
     )
 
     return {

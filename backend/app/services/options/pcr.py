@@ -31,18 +31,21 @@ def compute_pcr_metrics(
     near_atm_pcr_oi: float | None = None
     if spot_price is not None and spot_price > 0:
         band = spot_price * cfg.near_atm_strike_band_pct
-        near_ce = sum(
+        near_ce_vals = [
             c.open_interest
             for c in contracts
             if c.option_type == "CE" and c.open_interest is not None and abs(c.strike - spot_price) <= band
-        )
-        near_pe = sum(
+        ]
+        near_pe_vals = [
             c.open_interest
             for c in contracts
             if c.option_type == "PE" and c.open_interest is not None and abs(c.strike - spot_price) <= band
-        )
-        if near_ce > 0:
-            near_atm_pcr_oi = round(near_pe / near_ce, 6)
+        ]
+        if near_ce_vals and near_pe_vals:
+            near_ce = sum(near_ce_vals)
+            near_pe = sum(near_pe_vals)
+            if near_ce > 0:
+                near_atm_pcr_oi = round(near_pe / near_ce, 6)
 
     pcr_oi_change: float | None = None
     if pcr_oi is not None and prev_pcr_oi is not None and prev_coverage_comparable:

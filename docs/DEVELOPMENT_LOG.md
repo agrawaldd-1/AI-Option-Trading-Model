@@ -156,3 +156,13 @@
   - Benchmark: `523.56s`, `155.44 MB` peak backend RAM, `125.42 MB` PostgreSQL storage delta.
 - Added `/api/v1/options/*` endpoints and frontend `/options` (`OptionsChain.jsx`) with missing-data `N/A` states, ATM highlighting, and research-only screening (`execution_authorized=false`, `confidence_probability=null`).
 - Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS live integration remains deferred, and Phase 9 has not started.
+
+## Phase 8.1 — Options Chain Correctness (`v1.0.1`)
+- Bumped `configs/options_analysis.yaml` and `configs/contract_selection.yaml` to `version: "1.0.1"`, moved ranking normalization constants & `atm_max_distance_pct` into versioned config, and preserved `v1.0.0` records in PostgreSQL.
+- Preserved all `520,004` zero-volume EOD settlement rows (`open=high=low=0`, `tradability_status='NO_TRADES'`) in `chain_validation.py` for OI, PCR, Max Pain, concentration, and OI change while keeping `last_traded_price`, IV, Greeks, and traded-premium eligibility `null`/blocked.
+- Enforced expiry & DTE against `decision_timestamp`, NSE-calendar `max_eod_lagged_sessions` staleness in `historical_access.py`, multi-expiry evaluation (`select_best_across_snapshots`), `None` for missing-side near-ATM PCR, overlapping strike-set PCR change, strict positive bid/ask quantities in live mode, conflicting duplicate rejection, and content-sensitive `dataset_version` hashing (`pg_opt_ddd3fa95cde0`).
+- Recomputed NIFTY `v1.0.1` (`738` sessions, `1,230,237` contracts, `13,284` snapshots):
+  - `COMPLETE`: `11,141` (vs `831` in `v1.0.0`), `PARTIAL`: `2,143` (`0` `UNKNOWN`/`UNAVAILABLE`), `dup=0`, `ts_viol=0`, `quality_audit_status="PASSED"`.
+  - Derived coverage: `1,230,237` metric rows, `591,223` IV/Greeks rows, `1,194,642` OI-change rows (vs `637,328`), `10,195` PCR snapshots (vs `8,071`), `13,284` Max Pain snapshots (vs `8,072`).
+  - Benchmark: `885.74s`, `169.88 MB` peak RAM, `379.77 MB` PostgreSQL storage delta.
+- Verified `pytest -v` (`96 passed`), `vitest --run` (`6 test files, 7 tests passed`), and `vite build` (`5.57s`).
