@@ -1,22 +1,22 @@
 import { apiClient } from "./api";
 
 export async function fetchVolatilityOverview(params = {}) {
-  const res = await apiClient.get("/volatility/overview", { params: { underlying: "NIFTY", ...params } });
+  const res = await apiClient.get("/volatility/overview", { params: { underlying: "NIFTY", configuration_version: "1.0.1", ...params } });
   return res.data;
 }
 
 export async function fetchVolatilityHistory(params = {}) {
-  const res = await apiClient.get("/volatility/history", { params: { underlying: "NIFTY", ...params } });
+  const res = await apiClient.get("/volatility/history", { params: { underlying: "NIFTY", configuration_version: "1.0.1", ...params } });
   return res.data;
 }
 
 export async function fetchVolatilityRegime(params = {}) {
-  const res = await apiClient.get("/volatility/regime", { params: { underlying: "NIFTY", ...params } });
+  const res = await apiClient.get("/volatility/regime", { params: { underlying: "NIFTY", configuration_version: "1.0.1", ...params } });
   return res.data;
 }
 
 export async function fetchMarketContextSnapshot(params = {}) {
-  const res = await apiClient.get("/market-context/snapshot", { params: { underlying: "NIFTY", ...params } });
+  const res = await apiClient.get("/market-context/snapshot", { params: { underlying: "NIFTY", configuration_version: "1.0.1", ...params } });
   return res.data;
 }
 

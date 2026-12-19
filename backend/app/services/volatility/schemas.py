@@ -59,6 +59,10 @@ class ImpliedVolatilityContext(BaseModel):
     expected_move_points: float | None = None
     expected_move_pct: float | None = None
     reference_spot: float | None = None
+    expiry: str | None = None
+    maturity_bucket: str | None = None
+    remaining_dte: int | None = None
+    atm_iv_coverage: str = "UNAVAILABLE"
     iv_available_at: datetime | None = None
     is_lagged_eod: bool = False
     assumptions: str | None = None

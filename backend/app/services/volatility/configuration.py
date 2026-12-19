@@ -60,6 +60,9 @@ class RegimeThresholdsConfig(BaseModel):
     extreme_percentile: float = Field(gt=50.0, le=100.0)
     expansion_ratio_threshold: float = Field(gt=1.0, le=5.0)
     contraction_ratio_threshold: float = Field(gt=0.1, lt=1.0)
+    vix_trend_threshold: float = Field(default=0.02, gt=0.0, le=0.5)
+    vix_expansion_threshold: float = Field(default=1.05, gt=1.0, le=3.0)
+    percentile_divergence_threshold: float = Field(default=45.0, gt=5.0, le=100.0)
 
     @model_validator(mode="after")
     def validate_pcts(self) -> "RegimeThresholdsConfig":

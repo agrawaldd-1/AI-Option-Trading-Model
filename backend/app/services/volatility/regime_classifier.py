@@ -30,12 +30,15 @@ def classify_volatility_regime(
     available: list[str] = []
     missing: list[str] = []
 
-    if vix.vix_value is not None and not vix.is_stale:
+    vix_fresh = vix.vix_value is not None and not vix.is_stale
+    if vix_fresh:
         available.append("india_vix")
     else:
         missing.append("india_vix")
+        if vix.is_stale and vix.vix_value is not None:
+            conflicting.append("stale_india_vix_excluded")
 
-    if vix.rolling_percentile is not None:
+    if vix_fresh and vix.rolling_percentile is not None:
         available.append("vix_percentile")
     else:
         missing.append("vix_percentile")
@@ -60,21 +63,21 @@ def classify_volatility_regime(
     else:
         missing.append("event_risk")
 
-    # Require at least one percentile or core volatility pair
+    # Strictly exclude stale VIX percentile from regime calculation
     pct_candidates: list[float] = []
-    if vix.rolling_percentile is not None:
+    if vix_fresh and vix.rolling_percentile is not None:
         pct_candidates.append(vix.rolling_percentile)
     if rv.rv_percentile is not None:
         pct_candidates.append(rv.rv_percentile)
     if iv.iv_percentile is not None:
         pct_candidates.append(iv.iv_percentile)
 
-    if rv.primary_rv is None and (vix.vix_value is None or vix.is_stale):
+    if rv.primary_rv is None and not vix_fresh:
         return VolatilityRegimeResult(
             regime="UNAVAILABLE",
             classification_timestamp=as_of_ts,
             supporting_evidence=["core_volatility_inputs_unavailable"],
-            conflicting_evidence=[],
+            conflicting_evidence=conflicting,
             available_features=available,
             missing_features=missing,
             reference_window_details={"lookback": config.windows.percentile_lookback},
@@ -89,7 +92,7 @@ def classify_volatility_regime(
             regime="UNCERTAIN",
             classification_timestamp=as_of_ts,
             supporting_evidence=["insufficient_warmup_for_rolling_quantiles"],
-            conflicting_evidence=[],
+            conflicting_evidence=conflicting,
             available_features=available,
             missing_features=missing,
             reference_window_details={"lookback": config.windows.percentile_lookback, "min_warmup": config.windows.min_warmup_observations},
@@ -102,11 +105,11 @@ def classify_volatility_regime(
     th = config.regime_thresholds
     avg_pct = sum(pct_candidates) / len(pct_candidates)
     spread_pct = (max(pct_candidates) - min(pct_candidates)) if len(pct_candidates) >= 2 else 0.0
-    if spread_pct > 45.0:
+    if spread_pct > th.percentile_divergence_threshold:
         conflicting.append(f"percentile_divergence={spread_pct:.1f}")
 
     # Event-driven volatility requires both reliable high/critical event context AND supporting vol expansion
-    has_vol_expansion = bool(vix.is_expanding or rv.is_expanding or avg_pct >= th.high_percentile)
+    has_vol_expansion = bool((vix_fresh and vix.is_expanding) or rv.is_expanding or avg_pct >= th.high_percentile)
     if event_risk in ("HIGH", "CRITICAL") and has_vol_expansion:
         regime: VolatilityRegime = "EVENT_DRIVEN_VOLATILITY"
         supporting.append(f"event_risk={event_risk}")
@@ -124,9 +127,9 @@ def classify_volatility_regime(
         regime = "NORMAL_VOLATILITY"
         supporting.append(f"avg_vol_percentile={avg_pct:.1f} in [{th.low_percentile}, {th.high_percentile})")
 
-    if vix.trend_state == "RISING":
+    if vix_fresh and vix.trend_state == "RISING":
         supporting.append("vix_trend=RISING")
-    elif vix.trend_state == "FALLING" and regime in ("HIGH_VOLATILITY", "EXTREME_VOLATILITY"):
+    elif vix_fresh and vix.trend_state == "FALLING" and regime in ("HIGH_VOLATILITY", "EXTREME_VOLATILITY"):
         conflicting.append("vix_trend=FALLING_during_elevated_vol")
 
     dq_status = "COMPLETE" if not missing or missing == ["event_risk"] else "PARTIAL"

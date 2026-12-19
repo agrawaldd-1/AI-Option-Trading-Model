@@ -59,7 +59,7 @@ def get_volatility_overview(
     underlying: str = "NIFTY",
     timeframe: SupportedTimeframe = "1d",
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
     dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -95,7 +95,7 @@ def get_volatility_vix(
     underlying: str = "NIFTY",
     timeframe: SupportedTimeframe = "1d",
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
     dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -108,7 +108,7 @@ def get_volatility_realized(
     underlying: str = "NIFTY",
     timeframe: SupportedTimeframe = "1d",
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
     dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -121,7 +121,7 @@ def get_volatility_implied(
     underlying: str = "NIFTY",
     timeframe: SupportedTimeframe = "1d",
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
     dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -134,7 +134,7 @@ def get_volatility_iv_rv(
     underlying: str = "NIFTY",
     timeframe: SupportedTimeframe = "1d",
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
     dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -158,7 +158,7 @@ def get_volatility_regime(
     underlying: str = "NIFTY",
     timeframe: SupportedTimeframe = "1d",
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
     dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -173,7 +173,7 @@ def get_volatility_history(
     start_ts: datetime | None = None,
     end_ts: datetime | None = None,
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
     dataset_version: str | None = None,
     limit: int = Query(default=120, ge=1, le=1000),
     db: Session = Depends(get_db),

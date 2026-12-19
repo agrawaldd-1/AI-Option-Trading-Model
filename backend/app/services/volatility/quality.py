@@ -18,6 +18,10 @@ def audit_volatility_replay_quality(
         seen.add(key)
         if s["available_at"] < s["timestamp"]:
             ts_viol += 1
+        vix_j = s.get("vix_json") or {}
+        reg_j = s.get("regime_json") or {}
+        if vix_j.get("is_stale") and "vix_percentile" in (reg_j.get("available_features") or []):
+            ts_viol += 1
         for k in ("vix_value", "realized_volatility", "atm_iv", "iv_rv_ratio"):
             val = s.get(k)
             if val is not None and not math.isfinite(val):

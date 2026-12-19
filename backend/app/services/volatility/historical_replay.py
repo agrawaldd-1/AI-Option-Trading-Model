@@ -17,7 +17,7 @@ from app.market_data.services.trading_calendar import list_expected_trading_days
 from app.models.features import MarketFeature
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
-from app.models.options_analysis import OptionChainAnalysis
+from app.models.options_analysis import OptionChainAnalysis, OptionChainSnapshot
 from app.models.phase9_intelligence import (
     MarketContextSnapshot,
     VolatilityComputationJob,
@@ -28,10 +28,12 @@ from app.models.phase9_intelligence import (
 from app.services.events.schemas import EventRiskAssessment
 from app.services.market_context.context_engine import fuse_market_context
 from app.services.news.schemas import AggregatedNewsSentiment
+from app.services.options.expiry_calendar import compute_expiry_timestamp_utc
 from app.services.patterns.geometry import CandleBar
 from app.services.patterns.validation import is_valid_candle_bar
 from app.services.volatility.configuration import VolatilityConfig, load_volatility_config
 from app.services.volatility.engine import compute_volatility_series
+from app.services.volatility.expected_move import classify_maturity_bucket
 from app.services.volatility.quality import audit_volatility_replay_quality
 from app.services.volatility.schemas import (
     ImpliedVolatilityContext,
@@ -146,12 +148,49 @@ def run_volatility_historical_replay(
         nifty_bars = _load_instrument_bars(db, "NSE:NIFTY50-INDEX", timeframe)
         vix_bars = _load_instrument_bars(db, "NSE:INDIAVIX", timeframe)
 
+        # Isolate Phase 8.1 v1.0.1 Options IV to a single compatible dataset_version snapshot
+        opt_ds = db.execute(
+            select(OptionChainAnalysis.dataset_version)
+            .where(
+                OptionChainAnalysis.underlying == underlying,
+                OptionChainAnalysis.configuration_version == cfg.source_versions.options_analysis,
+            )
+            .order_by(OptionChainAnalysis.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+
+        opt_stmt = (
+            select(
+                OptionChainAnalysis.available_at,
+                OptionChainAnalysis.trading_date,
+                OptionChainAnalysis.expiry,
+                OptionChainAnalysis.atm_iv,
+                OptionChainAnalysis.expected_move_points,
+                OptionChainAnalysis.iv_surface_json,
+                OptionChainSnapshot.spot_price,
+            )
+            .join(OptionChainSnapshot, OptionChainSnapshot.id == OptionChainAnalysis.snapshot_db_id)
+            .where(
+                OptionChainAnalysis.underlying == underlying,
+                OptionChainAnalysis.configuration_version == cfg.source_versions.options_analysis,
+            )
+            .order_by(OptionChainAnalysis.available_at.asc(), OptionChainAnalysis.expiry.asc())
+        )
+        if opt_ds is not None:
+            opt_stmt = opt_stmt.where(OptionChainAnalysis.dataset_version == opt_ds)
+        opt_rows = list(db.execute(opt_stmt).all())
+
+        # Content-sensitive dataset identity covering full OHLC, VIX, upstream dataset_version, and config hash
         h = hashlib.sha256()
-        h.update(f"{underlying}:{timeframe}:{cfg.version}:{cfg.config_hash}:{cfg.source_versions.features}:{cfg.source_versions.options_analysis}".encode("utf-8"))
+        h.update(
+            f"{underlying}:{timeframe}:{cfg.version}:{cfg.config_hash}:{cfg.source_versions.features}:{cfg.source_versions.options_analysis}:{opt_ds}".encode("utf-8")
+        )
         for b in nifty_bars:
-            h.update(f"|N:{b.timestamp.isoformat()},{b.close}".encode("utf-8"))
+            h.update(f"|N:{b.timestamp.isoformat()},{b.open},{b.high},{b.low},{b.close},{b.volume}".encode("utf-8"))
         for b in vix_bars:
-            h.update(f"|V:{b.timestamp.isoformat()},{b.close}".encode("utf-8"))
+            h.update(f"|V:{b.timestamp.isoformat()},{b.open},{b.high},{b.low},{b.close}".encode("utf-8"))
+        for r in opt_rows:
+            h.update(f"|O:{r[0].isoformat()},{r[2].isoformat()},{r[3]},{r[6]}".encode("utf-8"))
         dataset_version = f"pg_vol_{h.hexdigest()[:12]}"
 
         # Phase 4 v1.0.1 features lookup
@@ -176,24 +215,6 @@ def run_volatility_historical_replay(
             idx = bisect_right(feat_avail, ts) - 1
             return feat_vals[idx] if idx >= 0 else None
 
-        # Phase 8.1 v1.0.1 Options IV lookup (grouped by available_at)
-        opt_rows = list(
-            db.execute(
-                select(
-                    OptionChainAnalysis.available_at,
-                    OptionChainAnalysis.trading_date,
-                    OptionChainAnalysis.expiry,
-                    OptionChainAnalysis.atm_iv,
-                    OptionChainAnalysis.expected_move_points,
-                    OptionChainAnalysis.iv_surface_json,
-                )
-                .where(
-                    OptionChainAnalysis.underlying == underlying,
-                    OptionChainAnalysis.configuration_version == cfg.source_versions.options_analysis,
-                )
-                .order_by(OptionChainAnalysis.available_at.asc(), OptionChainAnalysis.expiry.asc())
-            ).all()
-        )
         by_avail: dict[datetime, list[dict[str, Any]]] = defaultdict(list)
         for r in opt_rows:
             by_avail[r[0]].append(
@@ -204,32 +225,50 @@ def run_volatility_historical_replay(
                     "atm_iv": r[3],
                     "expected_move_points": r[4],
                     "iv_surface": r[5],
+                    "spot_price": float(r[6]) if r[6] is not None else None,
                 }
             )
         opt_avail_keys = sorted(by_avail.keys())
-        # Precompute running near-term ATM IV history up to each EOD availability timestamp
-        iv_hist_by_avail: dict[datetime, list[float]] = {}
-        running_iv_hist: list[float] = []
+        # Precompute running near-term ATM IV history per maturity bucket
+        iv_hist_by_avail_bucket: dict[tuple[datetime, str], list[float]] = {}
+        running_by_bucket: dict[str, list[float]] = defaultdict(list)
         for av in opt_avail_keys:
-            iv_hist_by_avail[av] = list(running_iv_hist)
-            near = by_avail[av][0]
-            if near["atm_iv"] is not None and near["atm_iv"] > 0:
-                running_iv_hist.append(float(near["atm_iv"]))
+            unexp = [
+                r
+                for r in by_avail[av]
+                if r["expiry"] >= r["trading_date"] and compute_expiry_timestamp_utc(r["expiry"]) > av
+            ]
+            for bkt in ("WEEKLY_NEAR", "WEEKLY_NEXT", "MONTHLY", "LONG"):
+                iv_hist_by_avail_bucket[(av, bkt)] = list(running_by_bucket[bkt])
+            if unexp:
+                near = unexp[0]
+                dte = (near["expiry"] - near["trading_date"]).days
+                bkt = classify_maturity_bucket(dte)
+                if near["atm_iv"] is not None and near["atm_iv"] > 0:
+                    running_by_bucket[bkt].append(float(near["atm_iv"]))
 
         def _iv_fn(ts: datetime) -> tuple[list[dict[str, Any]], list[float], datetime | None, bool]:
             idx = bisect_right(opt_avail_keys, ts) - 1
             if idx < 0:
                 return [], [], None, False
             av = opt_avail_keys[idx]
-            rows = by_avail[av]
-            t_date: date = rows[0]["trading_date"]
             as_of_date = to_ist(ts).date()
+            rows = [
+                r
+                for r in by_avail[av]
+                if r["expiry"] >= as_of_date and compute_expiry_timestamp_utc(r["expiry"]) > ts
+            ]
+            if not rows:
+                return [], [], av, True
+            t_date: date = rows[0]["trading_date"]
             is_lagged = t_date < as_of_date
             if is_lagged:
                 lag_sessions = len(list_expected_trading_days(t_date + timedelta(days=1), as_of_date))
                 if lag_sessions > cfg.staleness.max_eod_iv_lagged_sessions:
                     return [], [], av, True
-            return rows, iv_hist_by_avail[av], av, is_lagged
+            dte = (rows[0]["expiry"] - as_of_date).days
+            bkt = classify_maturity_bucket(dte)
+            return rows, iv_hist_by_avail_bucket.get((av, bkt), []), av, is_lagged
 
         if _is_cancelled():
             raise VolatilityReplayCancelled("Cancelled before computation.")

@@ -32,6 +32,8 @@ def analyze_vix_series(
     as_of_ts: datetime,
     timeframe: str,
     config: VolatilityConfig,
+    session_open_vix: float | None = None,
+    aligned_return_pairs: Sequence[tuple[float, float]] | None = None,
 ) -> VixAnalysisResult:
     """Analyze India VIX using strictly completed, available candles."""
     if not vix_closes or vix_available_at is None:
@@ -51,9 +53,10 @@ def analyze_vix_series(
         abs_chg = round(curr - previous_session_close, 6)
         pct_chg = round(abs_chg / previous_session_close, 6)
 
+    intraday_ref = session_open_vix if session_open_vix is not None else (vix_opens[-1] if timeframe == "1d" and vix_opens else None)
     intraday_chg: float | None = None
-    if vix_opens and math.isfinite(vix_opens[-1]) and vix_opens[-1] > 0:
-        intraday_chg = round((curr - vix_opens[-1]) / vix_opens[-1], 6)
+    if intraday_ref is not None and math.isfinite(intraday_ref) and intraday_ref > 0:
+        intraday_chg = round((curr - intraday_ref) / intraday_ref, 6)
 
     log_ret: float | None = None
     if len(vix_closes) >= 2 and vix_closes[-2] > 0:
@@ -80,21 +83,26 @@ def analyze_vix_series(
     )
 
     trend: VixTrendState = "UNKNOWN"
+    trend_th = config.regime_thresholds.vix_trend_threshold
     if ma_short is not None and ma_long is not None and ma_long > 0:
         rel_diff = (ma_short - ma_long) / ma_long
-        if rel_diff > 0.02:
+        if rel_diff > trend_th:
             trend = "RISING"
-        elif rel_diff < -0.02:
+        elif rel_diff < -trend_th:
             trend = "FALLING"
         else:
             trend = "STABLE"
 
     is_exp: bool | None = None
     if ma_long is not None and ma_long > 0:
-        is_exp = curr > ma_long * 1.05
+        is_exp = curr > ma_long * config.regime_thresholds.vix_expansion_threshold
 
     corr_w = config.windows.correlation_window
-    corr = _pearson_corr(nifty_returns[-corr_w:], vix_returns[-corr_w:]) if len(nifty_returns) >= corr_w and len(vix_returns) >= corr_w else None
+    if aligned_return_pairs is not None:
+        tail_pairs = aligned_return_pairs[-corr_w:]
+        corr = _pearson_corr([p[0] for p in tail_pairs], [p[1] for p in tail_pairs]) if len(tail_pairs) >= corr_w else None
+    else:
+        corr = _pearson_corr(nifty_returns[-corr_w:], vix_returns[-corr_w:]) if len(nifty_returns) >= corr_w and len(vix_returns) >= corr_w else None
 
     return VixAnalysisResult(
         vix_value=round(curr, 4),

@@ -17,7 +17,7 @@ def get_market_context_snapshot(
     underlying: str = "NIFTY",
     timeframe: SupportedTimeframe = "1d",
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
     dataset_version: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -78,7 +78,7 @@ def get_market_context_history(
     underlying: str = "NIFTY",
     timeframe: SupportedTimeframe = "1d",
     as_of_timestamp: datetime | None = None,
-    configuration_version: str = "1.0.0",
+    configuration_version: str = "1.0.1",
     dataset_version: str | None = None,
     limit: int = Query(default=100, ge=1, le=500),
     db: Session = Depends(get_db),

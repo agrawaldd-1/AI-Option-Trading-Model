@@ -1,4 +1,4 @@
-version: "1.0.0"
+version: "1.0.1"
 underlying: "NIFTY"
 source_versions:
   features: "1.0.1"
@@ -40,3 +40,6 @@ regime_thresholds:
   extreme_percentile: 95.0
   expansion_ratio_threshold: 1.20
   contraction_ratio_threshold: 0.85
+  vix_trend_threshold: 0.02
+  vix_expansion_threshold: 1.05
+  percentile_divergence_threshold: 45.0

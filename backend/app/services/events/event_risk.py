@@ -30,9 +30,9 @@ def evaluate_event_risk(
 ) -> EventRiskAssessment:
     """
     Evaluate pre-event and post-event risk windows strictly point-in-time.
-    An empty/unverified calendar returns UNKNOWN risk, never LOW.
+    An unverified calendar ALWAYS returns UNKNOWN risk, never LOW.
     """
-    if not calendar_verified and not events:
+    if not calendar_verified:
         return EventRiskAssessment(
             as_of=as_of,
             risk_level="UNKNOWN",

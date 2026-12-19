@@ -1,6 +1,8 @@
+from collections import deque
 from datetime import datetime
 from typing import Any, Callable, Sequence
 
+from app.market_data.services.normalization import to_ist
 from app.services.events.schemas import EventRiskLevel
 from app.services.patterns.geometry import CandleBar
 from app.services.volatility.configuration import VolatilityConfig
@@ -35,15 +37,18 @@ def compute_volatility_series(
     vix_rets_raw = compute_session_aware_log_returns(vix_bars, timeframe)
 
     vix_idx = 0
-    vix_closes_hist: list[float] = []
-    vix_opens_hist: list[float] = []
-    vix_rets_hist: list[float] = []
+    vix_closes_hist: deque[float] = deque(maxlen=max(config.windows.percentile_lookback + 5, 300))
+    vix_opens_hist: deque[float] = deque(maxlen=16)
+    vix_ret_by_ts: dict[datetime, float] = {}
     vix_avail_last: datetime | None = None
     prev_session_vix_close: float | None = None
+    session_open_vix: float | None = None
     last_vix_date = None
 
-    rv_history: list[float] = []
-    nifty_valid_rets: list[float] = []
+    max_rv_w = max(config.windows.rv_windows)
+    valid_nifty_rets: deque[float] = deque(maxlen=max_rv_w + 5)
+    rv_history: deque[float] = deque(maxlen=config.windows.percentile_lookback + 5)
+    aligned_pairs: deque[tuple[float, float]] = deque(maxlen=config.windows.correlation_window + 5)
     snapshots: list[dict[str, Any]] = []
     regime_events: list[dict[str, Any]] = []
     prev_regime: str | None = None
@@ -52,30 +57,35 @@ def compute_volatility_series(
         as_of = bar.candle_close_time
         r_i = nifty_rets[i]
         if r_i is not None:
-            nifty_valid_rets.append(r_i)
+            valid_nifty_rets.append(r_i)
 
         # Advance VIX strictly up to as_of
         while vix_idx < len(vix_bars) and vix_bars[vix_idx].candle_close_time <= as_of:
             vb = vix_bars[vix_idx]
-            v_date = vb.timestamp.date()
-            if last_vix_date is not None and v_date != last_vix_date and vix_closes_hist:
-                prev_session_vix_close = vix_closes_hist[-1]
+            v_date = to_ist(vb.timestamp).date()
+            if last_vix_date is None or v_date != last_vix_date:
+                if vix_closes_hist:
+                    prev_session_vix_close = vix_closes_hist[-1]
+                session_open_vix = vb.open
             last_vix_date = v_date
             vix_closes_hist.append(vb.close)
             vix_opens_hist.append(vb.open)
             vr = vix_rets_raw[vix_idx]
             if vr is not None:
-                vix_rets_hist.append(vr)
+                vix_ret_by_ts[vb.timestamp] = vr
             vix_avail_last = vb.candle_close_time
             vix_idx += 1
+
+        if r_i is not None and bar.timestamp in vix_ret_by_ts:
+            aligned_pairs.append((r_i, vix_ret_by_ts[bar.timestamp]))
 
         feats = feature_lookup(as_of) if feature_lookup is not None else None
         atr_14 = feats.get("atr_14") if feats else None
         bb_bw = feats.get("bb_bandwidth") if feats else None
 
         rv_res = analyze_realized_volatility(
-            log_returns=nifty_rets[: i + 1],
-            rv_history=rv_history,
+            log_returns=list(valid_nifty_rets) if r_i is not None else [*list(valid_nifty_rets), None],
+            rv_history=list(rv_history),
             close_price=bar.close,
             timeframe=timeframe,
             config=config,
@@ -86,15 +96,17 @@ def compute_volatility_series(
             rv_history.append(rv_res.primary_rv)
 
         vix_res = analyze_vix_series(
-            vix_closes=vix_closes_hist,
-            vix_opens=vix_opens_hist,
+            vix_closes=list(vix_closes_hist),
+            vix_opens=list(vix_opens_hist),
             vix_available_at=vix_avail_last,
             previous_session_close=prev_session_vix_close,
-            nifty_returns=nifty_valid_rets,
-            vix_returns=vix_rets_hist,
+            nifty_returns=[],
+            vix_returns=[],
             as_of_ts=as_of,
             timeframe=timeframe,
             config=config,
+            session_open_vix=session_open_vix,
+            aligned_return_pairs=list(aligned_pairs),
         )
 
         if iv_lookup is not None:
@@ -106,7 +118,7 @@ def compute_volatility_series(
             term_structure_rows=ts_rows,
             comparable_iv_history=iv_hist,
             realized_vol=rv_res.primary_rv,
-            spot_price=bar.close,
+            as_of_ts=as_of,
             iv_available_at=iv_avail,
             is_lagged_eod=is_lagged,
             config=config,

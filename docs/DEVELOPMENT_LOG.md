@@ -178,3 +178,16 @@
 - News & Economic Events infrastructure implemented with honest `HISTORICAL_NEWS_UNAVAILABLE` and `ECONOMIC_EVENT_COVERAGE_UNKNOWN` statuses (no fabricated historical articles or events).
 - Added `/api/v1/{volatility,news,events,market-context}/*` endpoints and frontend `/intelligence` (`MarketIntelligence.jsx`).
 - Verified `pytest -v` (`103 passed`), `vitest --run` (`7 test files, 8 tests passed`), and `vite build` (`5.35s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS deferred, and Phase 10 has not started.
+
+## Phase 9.1 — Volatility, VIX, IV Provenance & Event Safeguards (`v1.0.1`)
+- Bumped `configs/{volatility,news,events,market_context}.yaml` to `version: "1.0.1"` (preserving `v1.0.0` outputs in PostgreSQL) and moved VIX trend/expansion & percentile divergence thresholds into `VolatilityConfig`.
+- Fixed 1H realized-volatility warm-up in `realized_volatility.py` & `engine.py` using a rolling `deque` of valid same-session uniform-duration returns (`1h` `rv_avail` jumped from `0` to `8,354` / `8,380`, `5m` runtime dropped from `258.78s` to `50.56s`).
+- Fixed `vix_analysis.py` & `regime_classifier.py`: excluded stale VIX from regime classification, used `09:15 IST` session-open VIX for intraday change, and aligned NIFTY/VIX return pairs by exact timestamp before correlation.
+- Fixed `expected_move.py` & `historical_replay.py`: filtered expired options against `as_of_ts`, preserved original Phase 8.1 valuation `reference_spot`, added maturity-bucketed (`WEEKLY_NEAR`, `WEEKLY_NEXT`, `MONTHLY`, `LONG`) IV percentile/rank, isolated upstream Phase 8.1 `dataset_version`, and included full OHLC/VIX/options inputs in the content-sensitive `dataset_version` hash.
+- Fixed `news/normalization.py` (requires explicit `available_at`/`first_observed_at`), `events/event_risk.py` (unverified calendar always returns `UNKNOWN` risk), and `api/v1/news_events.py` (as-of reconstruction of `NewsArticleVersion` & `EconomicEventVersion`).
+- Recomputed NIFTY `v1.0.1` (`quality_audit_status="PASSED"`, `0` duplicates, `0` timestamp violations, `0` non-finite values; `db_delta_mb=468.43 MB`):
+  - `1d`: `1,452` snaps, `rv_avail=1,432` (20 warmup), `iv_rv=718`, `161` regime events (`0.87s`, `135.88 MB`).
+  - `1h`: `8,380` snaps, `rv_avail=8,354` (26 warmup), `iv_rv=4,992`, `477` regime events (`3.47s`, `279.37 MB`).
+  - `15m`: `29,947` snaps, `rv_avail=29,927` (20 warmup), `iv_rv=17,847`, `1,626` regime events (`14.38s`, `722.29 MB`).
+  - `5m`: `89,775` snaps, `rv_avail=89,755` (20 warmup), `iv_rv=53,475`, `4,217` regime events (`50.56s`, `1,943.48 MB`).
+- Verified `pytest -v` (`107 passed`), `vitest --run` (`7 test files, 8 tests passed`), and `vite build` (`5.97s`).

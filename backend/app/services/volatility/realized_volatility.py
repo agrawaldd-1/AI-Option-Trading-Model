@@ -41,13 +41,13 @@ def compute_session_aware_log_returns(bars: Sequence[CandleBar], timeframe: str)
 
 def compute_annualized_hv(log_returns: Sequence[float | None], window: int, periods_per_year: float) -> tuple[float | None, float | None]:
     """
-    Compute (rolling_variance, annualized_hv) from trailing `window` valid log returns.
-    Requires full `window` valid observations (no silent shortening).
+    Compute (rolling_variance, annualized_hv) from the trailing `window` valid same-session
+    uniform-duration log returns (skipping legitimate overnight/partial-bar boundaries without bridging gaps).
     """
-    tail = log_returns[-window:]
-    if len(tail) < window or any(r is None or not math.isfinite(r) for r in tail):
+    valid = [float(r) for r in log_returns if r is not None and math.isfinite(r)]
+    if len(valid) < window:
         return None, None
-    vals = [float(r) for r in tail]  # type: ignore[arg-type]
+    vals = valid[-window:]
     mean = sum(vals) / window
     var = sum((v - mean) ** 2 for v in vals) / max(1, window - 1)
     hv = math.sqrt(max(0.0, var) * periods_per_year)
@@ -66,7 +66,14 @@ def analyze_realized_volatility(
 ) -> RealizedVolatilityResult:
     """Compute multi-window realized volatility, percentiles, Z-score, and expansion/contraction."""
     bars_per_day = config.annualization.intraday_bars_per_day.get(timeframe, 1.0)
-    periods_per_year = config.annualization.trading_days_per_year * (1.0 if timeframe == "1d" else bars_per_day)
+    # Uniform intra-session return count per day: for 1h (6 full bars + 1 partial 15m), 5 uniform 1h returns/day
+    if timeframe == "1d":
+        returns_per_day = 1.0
+    elif timeframe == "1h":
+        returns_per_day = max(1.0, bars_per_day - 2.0)
+    else:
+        returns_per_day = max(1.0, bars_per_day - 1.0)
+    periods_per_year = config.annualization.trading_days_per_year * returns_per_day
 
     rv_by_window: dict[str, float | None] = {}
     primary_var: float | None = None

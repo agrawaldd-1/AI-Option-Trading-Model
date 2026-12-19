@@ -39,10 +39,14 @@ def _is_valid_http_url(url: str | None) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
-def normalize_news_record(raw: dict[str, Any]) -> CanonicalNewsArticle | None:
+def normalize_news_record(
+    raw: dict[str, Any],
+    assume_published_as_available: bool = False,
+) -> CanonicalNewsArticle | None:
     """
     Normalize a raw news record into CanonicalNewsArticle.
-    Rejects missing/naive publication or availability timestamps and invalid URLs.
+    Requires explicit availability evidence (available_at or first_observed_at) unless
+    assume_published_as_available=True is explicitly enabled. Rejects missing/naive timestamps.
     """
     article_id = str(raw.get("article_id") or "").strip()
     headline = _sanitize_untrusted_text(raw.get("headline"))
@@ -52,7 +56,8 @@ def normalize_news_record(raw: dict[str, Any]) -> CanonicalNewsArticle | None:
 
     published_at = _parse_tz_aware_dt(raw.get("published_at"))
     first_obs = _parse_tz_aware_dt(raw.get("first_observed_at"))
-    available_at = _parse_tz_aware_dt(raw.get("available_at")) or first_obs or published_at
+    explicit_avail = _parse_tz_aware_dt(raw.get("available_at"))
+    available_at = explicit_avail or first_obs or (published_at if assume_published_as_available else None)
     if published_at is None or available_at is None:
         return None
     if available_at < published_at:
