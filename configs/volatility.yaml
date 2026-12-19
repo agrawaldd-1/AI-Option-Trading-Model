@@ -1,0 +1,42 @@
+version: "1.0.0"
+underlying: "NIFTY"
+source_versions:
+  features: "1.0.1"
+  options_analysis: "1.0.1"
+
+supported_timeframes: ["1d", "1h", "15m", "5m"]
+
+annualization:
+  trading_days_per_year: 252.0
+  intraday_bars_per_day:
+    "1h": 7.0
+    "15m": 25.0
+    "5m": 75.0
+
+windows:
+  rv_windows: [5, 10, 20, 30, 60]
+  primary_rv_window: 20
+  vix_ma_windows: [5, 20]
+  vix_zscore_window: 20
+  percentile_lookback: 252
+  min_warmup_observations: 20
+  correlation_window: 20
+
+staleness:
+  max_vix_age_seconds:
+    "1d": 172800
+    "1h": 7200
+    "15m": 1800
+    "5m": 600
+  max_eod_iv_lagged_sessions: 3
+
+iv_rv:
+  relatively_low_ratio: 0.85
+  relatively_high_ratio: 1.25
+
+regime_thresholds:
+  low_percentile: 20.0
+  high_percentile: 80.0
+  extreme_percentile: 95.0
+  expansion_ratio_threshold: 1.20
+  contraction_ratio_threshold: 0.85

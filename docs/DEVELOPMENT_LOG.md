@@ -166,3 +166,15 @@
   - Derived coverage: `1,230,237` metric rows, `591,223` IV/Greeks rows, `1,194,642` OI-change rows (vs `637,328`), `10,195` PCR snapshots (vs `8,071`), `13,284` Max Pain snapshots (vs `8,072`).
   - Benchmark: `885.74s`, `169.88 MB` peak RAM, `379.77 MB` PostgreSQL storage delta.
 - Verified `pytest -v` (`96 passed`), `vitest --run` (`6 test files, 7 tests passed`), and `vite build` (`5.57s`).
+
+## Phase 9 — Volatility, News & Event Intelligence Engine (Offline, `v1.0.0`)
+- Implemented Phase 9 modules in `backend/app/services/{volatility,news,events,market_context}/` configured via `configs/{volatility,news,events,market_context}.yaml` (`v1.0.0`), consuming Phase 4 `v1.0.1` features and Phase 8.1 `v1.0.1` options analytics.
+- Generated and applied Alembic migration `4bd51af7224b` for 13 Phase 9 PostgreSQL tables.
+- Executed historical NIFTY + India VIX volatility & market-context replay across all 4 timeframes (`quality_audit_status="PASSED"`, `0` duplicates, `0` timestamp violations, `0` non-finite values; `db_delta_mb=443.14 MB`):
+  - `1d`: `1,452` snapshots, `177` regime events, `567` IV/RV (`0.79s`, `136.46 MB`).
+  - `1h`: `8,380` snapshots, `773` regime events (`2.88s`, `276.79 MB`).
+  - `15m`: `29,947` snapshots, `2,541` regime events, `2,820` IV/RV (`19.72s`, `725.45 MB`).
+  - `5m`: `89,775` snapshots, `5,815` regime events, `31,020` IV/RV (`258.78s`, `1,963.52 MB`).
+- News & Economic Events infrastructure implemented with honest `HISTORICAL_NEWS_UNAVAILABLE` and `ECONOMIC_EVENT_COVERAGE_UNKNOWN` statuses (no fabricated historical articles or events).
+- Added `/api/v1/{volatility,news,events,market-context}/*` endpoints and frontend `/intelligence` (`MarketIntelligence.jsx`).
+- Verified `pytest -v` (`103 passed`), `vitest --run` (`7 test files, 8 tests passed`), and `vite build` (`5.35s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS deferred, and Phase 10 has not started.

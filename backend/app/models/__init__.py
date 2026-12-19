@@ -48,6 +48,21 @@ from app.models.patterns import (
     PatternLifecycleEvent,
     PatternQualityReport,
 )
+from app.models.phase9_intelligence import (
+    EconomicEvent,
+    EconomicEventVersion,
+    EventRiskSnapshot,
+    MarketContextSnapshot,
+    NewsArticle,
+    NewsArticleVersion,
+    NewsClassification,
+    NewsProviderIngestionJob,
+    NewsSentimentSnapshot,
+    VolatilityComputationJob,
+    VolatilityQualityReport,
+    VolatilityRegimeEvent,
+    VolatilitySnapshot,
+)
 from app.models.phase3_data import (
     DatasetInventory,
     IngestionCheckpoint,

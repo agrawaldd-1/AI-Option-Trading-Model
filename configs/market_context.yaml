@@ -1,0 +1,12 @@
+version: "1.0.0"
+underlying: "NIFTY"
+source_versions:
+  volatility: "1.0.0"
+  features: "1.0.1"
+  options_analysis: "1.0.1"
+  news: "1.0.0"
+  events: "1.0.0"
+
+required_sources: ["nifty_candles", "india_vix"]
+optional_sources: ["options_iv", "news_sentiment", "economic_events"]
+allow_lagged_eod_iv: true

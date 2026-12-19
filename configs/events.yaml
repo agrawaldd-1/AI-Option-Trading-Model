@@ -1,0 +1,19 @@
+version: "1.0.0"
+underlying: "NIFTY"
+
+categories:
+  - "MONETARY_POLICY"
+  - "INFLATION"
+  - "GDP"
+  - "UNION_BUDGET"
+  - "GLOBAL_CENTRAL_BANK"
+  - "INTERNATIONAL_ECONOMIC"
+  - "INDEX_EVENT"
+  - "OTHER"
+
+risk_windows:
+  high_impact_pre_minutes: 120
+  high_impact_post_minutes: 60
+  medium_impact_pre_minutes: 60
+  medium_impact_post_minutes: 30
+  approaching_window_minutes: 240

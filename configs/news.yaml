@@ -1,0 +1,27 @@
+version: "1.0.0"
+underlying: "NIFTY"
+
+providers:
+  external_enabled: false
+  offline_importer_enabled: true
+  allowed_languages: ["en"]
+
+relevance:
+  topics:
+    - "NIFTY50"
+    - "INDIAN_ECONOMY"
+    - "BANKING"
+    - "IT"
+    - "ENERGY"
+    - "AUTO"
+    - "PHARMA"
+    - "GLOBAL_MARKETS"
+    - "MONETARY_POLICY"
+    - "INFLATION"
+    - "OTHER"
+  near_duplicate_jaccard_threshold: 0.75
+
+aggregation:
+  windows_minutes: [15, 60, 1440]
+  positive_threshold: 0.15
+  negative_threshold: -0.15
