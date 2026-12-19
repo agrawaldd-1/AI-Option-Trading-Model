@@ -61,6 +61,9 @@ describe("ChartPatterns Page", () => {
     );
 
     expect(screen.getByText(/Chart Pattern Analysis/i)).toBeInTheDocument();
+    expect(screen.getByLabelText("As-Of Timestamp")).toBeInTheDocument();
+    const typeSelect = screen.getByLabelText("Chart Pattern Type");
+    expect(typeSelect.querySelectorAll("option").length).toBe(19);
     await waitFor(() => {
       expect(screen.getByText("DOUBLE_TOP")).toBeInTheDocument();
       expect(screen.getByText("PASSED")).toBeInTheDocument();

@@ -31,6 +31,10 @@ def detect_double_top(ctx: dict[str, Any], params: dict[str, Any]) -> dict[str, 
         int(params["min_duration_bars"]), int(params["max_duration_bars"]), ctx["session_policy"],
     ):
         return None
+    if bar_idx > p2.pivot_bar_index and not validate_swing_span(
+        bars, p2.pivot_bar_index, bar_idx, timeframe, 1, int(params["max_duration_bars"]), ctx["session_policy"]
+    ):
+        return None
 
     tol_pct = float(params["peak_equality_tolerance_pct"])
     if pct_diff(p1.price, p2.price) > tol_pct:
@@ -41,9 +45,9 @@ def detect_double_top(ctx: dict[str, Any], params: dict[str, Any]) -> dict[str, 
     if height < atr * float(params["min_pattern_height_atr"]):
         return None
 
-    # Prior uptrend check: close at p1 must exceed bar before formation start
+    # Prior uptrend check: meaningful rise into first peak
     pre_idx = max(0, p1.pivot_bar_index - 5)
-    if p1.price <= bars[pre_idx].low:
+    if p1.price < bars[pre_idx].low + atr * 0.5:
         return None
 
     neckline = trough.price

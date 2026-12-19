@@ -48,10 +48,54 @@ class ChartPatternRuleConfig(BaseModel):
         return self
 
 
+REQUIRED_CHART_PATTERN_PARAMS: dict[str, tuple[str, ...]] = {
+    "DOUBLE_TOP": ("peak_equality_tolerance_pct", "min_pattern_height_atr"),
+    "DOUBLE_BOTTOM": ("peak_equality_tolerance_pct", "min_pattern_height_atr"),
+    "HEAD_AND_SHOULDERS": ("shoulder_tolerance_pct", "min_head_prominence_atr", "min_pattern_height_atr"),
+    "INVERSE_HEAD_AND_SHOULDERS": ("shoulder_tolerance_pct", "min_head_prominence_atr", "min_pattern_height_atr"),
+    "RISING_WEDGE": ("min_trendline_touches", "max_residual_atr", "min_convergence_ratio", "min_pattern_height_atr"),
+    "FALLING_WEDGE": ("min_trendline_touches", "max_residual_atr", "min_convergence_ratio", "min_pattern_height_atr"),
+    "ROUNDING_TOP": ("min_pattern_height_atr", "max_curve_residual_atr"),
+    "ROUNDING_BOTTOM": ("min_pattern_height_atr", "max_curve_residual_atr"),
+    "BULL_FLAG": ("min_impulse_atr", "max_retracement_ratio", "max_residual_atr"),
+    "BEAR_FLAG": ("min_impulse_atr", "max_retracement_ratio", "max_residual_atr"),
+    "ASCENDING_TRIANGLE": (
+        "horizontal_tolerance_pct",
+        "min_trendline_touches",
+        "max_residual_atr",
+        "min_convergence_ratio",
+        "min_pattern_height_atr",
+    ),
+    "DESCENDING_TRIANGLE": (
+        "horizontal_tolerance_pct",
+        "min_trendline_touches",
+        "max_residual_atr",
+        "min_convergence_ratio",
+        "min_pattern_height_atr",
+    ),
+    "SYMMETRICAL_TRIANGLE": (
+        "min_trendline_touches",
+        "max_residual_atr",
+        "min_convergence_ratio",
+        "min_pattern_height_atr",
+    ),
+    "RECTANGLE": ("horizontal_tolerance_pct", "min_trendline_touches", "min_pattern_height_atr"),
+    "CUP_AND_HANDLE": (
+        "peak_equality_tolerance_pct",
+        "min_pattern_height_atr",
+        "max_handle_retracement_ratio",
+        "max_curve_residual_atr",
+    ),
+    "BROADENING_FORMATION": ("min_trendline_touches", "max_residual_atr", "min_pattern_height_atr"),
+    "DIAMOND_TOP": ("min_trendline_touches", "max_residual_atr", "min_pattern_height_atr"),
+    "DIAMOND_BOTTOM": ("min_trendline_touches", "max_residual_atr", "min_pattern_height_atr"),
+}
+
+
 class ChartPatternsConfig(BaseModel):
     model_config = {"extra": "forbid"}
 
-    version: str = "1.0.0"
+    version: str = "1.0.1"
     source_versions: ChartSourceVersionsConfig = Field(default_factory=ChartSourceVersionsConfig)
     supported_timeframes: list[str] = Field(default_factory=lambda: ["5m", "15m", "1h", "1d"])
     primary_timeframes: list[str] = Field(default_factory=lambda: ["15m", "1h"])
@@ -63,6 +107,18 @@ class ChartPatternsConfig(BaseModel):
         default_factory=lambda: {"5m": 600, "15m": 1800, "1h": 7200, "1d": 172800}
     )
     patterns: dict[str, ChartPatternRuleConfig]
+
+    @model_validator(mode="after")
+    def validate_pattern_params(self) -> "ChartPatternsConfig":
+        unknown = [name for name in self.patterns if name not in REQUIRED_CHART_PATTERN_PARAMS]
+        if unknown:
+            raise ValueError(f"Unknown chart pattern name(s): {', '.join(sorted(unknown))}")
+        for name, rule in self.patterns.items():
+            required = REQUIRED_CHART_PATTERN_PARAMS[name]
+            missing = [param for param in required if getattr(rule, param, None) is None]
+            if missing:
+                raise ValueError(f"Chart pattern {name} missing required parameter(s): {', '.join(missing)}")
+        return self
 
     @property
     def config_hash(self) -> str:

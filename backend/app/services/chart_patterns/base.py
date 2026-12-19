@@ -84,6 +84,7 @@ class ChartPatternResult:
     configuration_hash: str = ""
     dataset_version: str = "v1"
     detected_bar_index: int = 0
+    confirmed_bar_index: int | None = None
     confirmation_window: int = 12
     retest_window: int = 6
     max_formation_age_bars: int = 120

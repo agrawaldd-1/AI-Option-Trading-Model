@@ -33,6 +33,15 @@ def detect_inverse_head_and_shoulders(ctx: dict[str, Any], params: dict[str, Any
         int(params["min_duration_bars"]), int(params["max_duration_bars"]), ctx["session_policy"],
     ):
         return None
+    if bar_idx > rs.pivot_bar_index and not validate_swing_span(
+        bars, rs.pivot_bar_index, bar_idx, timeframe, 1, int(params["max_duration_bars"]), ctx["session_policy"]
+    ):
+        return None
+
+    # Prior downtrend check before left shoulder
+    pre_idx = max(0, ls.pivot_bar_index - 5)
+    if bars[pre_idx].high - ls.price < atr * 0.3:
+        return None
 
     prom = atr * float(params.get("min_head_prominence_atr", 0.5))
     if hd.price > min(ls.price, rs.price) - prom:

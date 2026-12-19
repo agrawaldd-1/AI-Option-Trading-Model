@@ -19,6 +19,8 @@ def test_wick_rejection_close_confirmation_and_retest() -> None:
     cfg = load_chart_patterns_config()
     bars = [_b(i, 100, 105, 95, 102) for i in range(25)]
     bars[0] = _b(0, 90, 92, 88, 91)
+    bars[16] = _b(16, 113, 115, 111, 112)
+    bars[17] = _b(17, 112, 114, 111, 112)
     # Bar 18: wick-only breach below neckline 110 (low=108, close=111) -> must NOT confirm
     bars[18] = _b(18, 112, 113, 108, 111)
     # Bar 19: closing break below neckline 110 - 0.1*4 = 109.6 -> CONFIRMED

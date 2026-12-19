@@ -47,14 +47,40 @@ def audit_chart_pattern_quality(
                 structure_state_lookup=structure_state_lookup,
                 patterns_lookup=patterns_lookup,
             )
-            full_p = [(p.pattern_uid, p.pattern_type, p.reference_boundary) for p in full_patterns if p.available_at <= cutoff_ts]
-            pref_p = [(p.pattern_uid, p.pattern_type, p.reference_boundary) for p in pref_pats]
+            full_p = [
+                (
+                    p.pattern_uid,
+                    p.pattern_type,
+                    [(a.role, a.swing_id, a.price, a.pivot_timestamp) for a in p.anchors],
+                    [(b.boundary_name, round(b.slope, 8), round(b.intercept, 6), b.start_bar_index, b.end_bar_index) for b in p.boundaries],
+                    p.evidence,
+                )
+                for p in full_patterns
+                if p.available_at <= cutoff_ts
+            ]
+            pref_p = [
+                (
+                    p.pattern_uid,
+                    p.pattern_type,
+                    [(a.role, a.swing_id, a.price, a.pivot_timestamp) for a in p.anchors],
+                    [(b.boundary_name, round(b.slope, 8), round(b.intercept, 6), b.start_bar_index, b.end_bar_index) for b in p.boundaries],
+                    p.evidence,
+                )
+                for p in pref_pats
+            ]
             if full_p != pref_p:
                 prefix_parity = False
                 break
 
-            full_e = [(e.pattern_uid, e.event_type, e.available_at, e.new_status) for e in full_events if e.available_at <= cutoff_ts]
-            pref_e = [(e.pattern_uid, e.event_type, e.available_at, e.new_status) for e in pref_evs]
+            full_e = [
+                (e.pattern_uid, e.event_type, e.available_at, e.new_status, e.reference_boundary, e.evidence)
+                for e in full_events
+                if e.available_at <= cutoff_ts
+            ]
+            pref_e = [
+                (e.pattern_uid, e.event_type, e.available_at, e.new_status, e.reference_boundary, e.evidence)
+                for e in pref_evs
+            ]
             if full_e != pref_e:
                 prefix_parity = False
                 break

@@ -231,6 +231,31 @@ export default function CandlestickChart({
             );
           })}
 
+        {chartPattern?.boundaries?.map((b, idx) => {
+          if (!b.start_timestamp || !b.end_timestamp) return null;
+          const i1 = tsIndex.get(new Date(b.start_timestamp).getTime());
+          const i2 = tsIndex.get(new Date(b.end_timestamp).getTime());
+          if (i1 === undefined || i2 === undefined) return null;
+          const x1 = padX + i1 * stepX + stepX / 2;
+          const x2 = padX + i2 * stepX + stepX / 2;
+          const stroke = b.boundary_name?.includes("NECKLINE")
+            ? "#fbbf24"
+            : b.boundary_name?.includes("LOWER") || b.boundary_name?.includes("SUPPORT")
+            ? "#34d399"
+            : "#38bdf8";
+          return (
+            <line
+              key={`cp-bnd-${idx}`}
+              data-testid={`cp-boundary-${b.boundary_name}`}
+              x1={x1}
+              y1={yScale(Number(b.start_price))}
+              x2={x2}
+              y2={yScale(Number(b.end_price))}
+              stroke={stroke}
+              strokeWidth="1.6"
+            />
+          );
+        })}
         {chartPattern?.reference_boundary != null && (
           <line
             x1={padX}
@@ -260,6 +285,24 @@ export default function CandlestickChart({
           const y = yScale(Number(a.price));
           return <circle key={`cp-anc-${idx}`} cx={x} cy={y} r="4" fill="#fbbf24" stroke="#0f172a" strokeWidth="1" />;
         })}
+        {chartPattern?.breakout_timestamp && (() => {
+          const bTs = new Date(chartPattern.breakout_timestamp).getTime();
+          const bIdx = series.findIndex((s) => new Date(s.timestamp).getTime() <= bTs && new Date(s.candle_close_time || s.timestamp).getTime() >= bTs);
+          if (bIdx < 0) return null;
+          const bx = padX + bIdx * stepX + stepX / 2;
+          const by = yScale(Number(series[bIdx].close));
+          return (
+            <circle
+              data-testid="cp-breakout-marker"
+              cx={bx}
+              cy={by}
+              r="5"
+              fill={chartPattern.breakout_direction === "BULLISH" ? "#34d399" : "#fb7185"}
+              stroke="#ffffff"
+              strokeWidth="1.2"
+            />
+          );
+        })()}
 
         {patterns.map((pat) => {
           const idx = tsIndex.get(new Date(pat.pattern_end_timestamp).getTime());

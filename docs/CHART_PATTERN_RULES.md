@@ -1,6 +1,12 @@
-# Chart Pattern Rules (v1.0.0)
+# Chart Pattern Rules (v1.0.1)
 
 All 18 chart patterns are deterministic, causal geometric formations consuming Phase 6 `v1.0.1` confirmed swings (`available_at <= bar.candle_close_time`), Phase 4 `v1.0.1` ATR/indicators, and Phase 5 `v1.0.0` candlestick patterns. Volume confirmation is explicitly `UNAVAILABLE` on zero-volume NIFTY spot.
+
+## Phase 7.1 Rules & Correctness Guarantees (`v1.0.1`)
+- **Direction-Aware Breakout & Retest Boundaries:** Neutral patterns (`SYMMETRICAL_TRIANGLE`, `RECTANGLE`, `BROADENING_FORMATION`) persist the actual broken boundary (`reference_boundary`) and `breakout_direction` upon confirmation; retests are evaluated strictly against the broken boundary.
+- **Apex & Boundary Integrity:** Converging/bounded formations expire when projected boundaries reach apex or cross (`upper <= lower`), and stale candidates whose breakout/invalidation occurred before `available_at` are rejected.
+- **Mandatory ATR & Calendar Continuity:** Finite positive ATR is required for confirmation/retest evaluation (no zero-ATR fallback). `validate_swing_span()` enforces NSE calendar-aware consecutive candle continuity across the entire formation and anchor-to-detection window under both `strict_same_session` and `allow_multi_session_with_age_cap`.
+- **Lifecycle & Config Validation:** `retest_window` is measured from `confirmed_at` and emits `RETEST_EXPIRED`; intraday `strict_same_session` candidates expire at `15:30 IST`; `REQUIRED_CHART_PATTERN_PARAMS` validates all 18 pattern configs at startup.
 
 ## Reversals (8)
 1. **DOUBLE_TOP** (`BEARISH`, `15m/1h/1d`, >=3 swings): `H1 -> L1 -> H2` with `pct_diff(H1, H2) <= 0.8%`, `height >= 1.0*ATR`. Confirms on close below neckline `L1 - 0.1*ATR`.

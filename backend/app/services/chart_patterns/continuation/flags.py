@@ -50,9 +50,14 @@ def _detect_flag(ctx: dict[str, Any], params: dict[str, Any], bullish: bool) -> 
         return None
     if (not bullish) and l_slope < -0.05 * atr:
         return None
+    # Channel parallelism and compact consolidation width
+    if abs(u_slope - l_slope) > 0.25 * atr:
+        return None
 
     u_curr = project_trendline(u_slope, u_int, float(bar_idx))
     l_curr = project_trendline(l_slope, l_int, float(bar_idx))
+    if u_curr <= l_curr or (u_curr - l_curr) > impulse * 0.75:
+        return None
     f_start_i = start_idx + pole_len
     anchors = [
         ChartAnchorRecord("POLE_START", f"BAR:{pole_bars[0].timestamp.isoformat()}", "POLE", pole_start_p, pole_bars[0].timestamp, pole_bars[0].candle_close_time, pole_bars[0].candle_close_time, start_idx),

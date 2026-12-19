@@ -19,13 +19,21 @@ def detect_cup_and_handle(ctx: dict[str, Any], params: dict[str, Any]) -> dict[s
     if len(highs) < 2:
         return None
     rim_l, rim_r = highs[-2], highs[-1]
-    if rim_r.pivot_bar_index >= bar_idx - 2:
-        return None  # Need causal handle bars after right rim
+    if rim_r.pivot_bar_index >= bar_idx - 2 or rim_r.available_at >= bars[bar_idx].candle_close_time:
+        return None  # Need causal handle bars strictly after right-rim confirmation
 
     cup_lows = [s for s in swings if s.swing_type == "SWING_LOW" and rim_l.pivot_bar_index < s.pivot_bar_index < rim_r.pivot_bar_index]
     if not cup_lows:
         return None
     cup_bot = min(cup_lows, key=lambda s: s.price)
+
+    cup_dur = rim_r.pivot_bar_index - rim_l.pivot_bar_index
+    handle_dur = bar_idx - rim_r.pivot_bar_index
+    if cup_dur < 6 or handle_dur < 3 or handle_dur > cup_dur:
+        return None
+    bot_pos = (cup_bot.pivot_bar_index - rim_l.pivot_bar_index) / max(1, cup_dur)
+    if bot_pos < 0.15 or bot_pos > 0.85:
+        return None
 
     if not validate_swing_span(
         bars, rim_l.pivot_bar_index, bar_idx, timeframe,

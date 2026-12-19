@@ -30,6 +30,10 @@ def detect_double_bottom(ctx: dict[str, Any], params: dict[str, Any]) -> dict[st
         int(params["min_duration_bars"]), int(params["max_duration_bars"]), ctx["session_policy"],
     ):
         return None
+    if bar_idx > t2.pivot_bar_index and not validate_swing_span(
+        bars, t2.pivot_bar_index, bar_idx, timeframe, 1, int(params["max_duration_bars"]), ctx["session_policy"]
+    ):
+        return None
 
     tol_pct = float(params["peak_equality_tolerance_pct"])
     if pct_diff(t1.price, t2.price) > tol_pct:
@@ -40,8 +44,9 @@ def detect_double_bottom(ctx: dict[str, Any], params: dict[str, Any]) -> dict[st
     if height < atr * float(params["min_pattern_height_atr"]):
         return None
 
+    # Prior downtrend check: meaningful decline into first trough
     pre_idx = max(0, t1.pivot_bar_index - 5)
-    if t1.price >= bars[pre_idx].high:
+    if bars[pre_idx].high - t1.price < atr * 0.5:
         return None
 
     neckline = peak.price

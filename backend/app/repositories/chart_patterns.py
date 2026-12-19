@@ -205,13 +205,18 @@ class ChartPatternRepository:
         patterns: list[DetectedChartPattern],
         as_of_timestamp: datetime | None,
     ) -> dict[int, dict[str, Any]]:
-        """Reconstruct exact status, breakout_direction, and retest_status at as_of_timestamp."""
+        """Reconstruct exact status, breakout_direction, retest_status, and timestamps at as_of_timestamp."""
         if as_of_timestamp is None or not patterns:
             return {
                 p.id: {
                     "status": p.status,
                     "breakout_direction": p.breakout_direction,
                     "retest_status": p.retest_status,
+                    "confirmed_at": p.confirmed_at,
+                    "invalidated_at": p.invalidated_at,
+                    "expired_at": p.expired_at,
+                    "breakout_timestamp": p.breakout_timestamp,
+                    "reference_boundary": float(p.reference_boundary) if p.reference_boundary is not None else None,
                 }
                 for p in patterns
             }
@@ -229,18 +234,39 @@ class ChartPatternRepository:
             .all()
         )
         out: dict[int, dict[str, Any]] = {
-            p.id: {"status": "PENDING_CONFIRMATION", "breakout_direction": None, "retest_status": "NONE"}
+            p.id: {
+                "status": "PENDING_CONFIRMATION",
+                "breakout_direction": None,
+                "retest_status": "NONE",
+                "confirmed_at": None,
+                "invalidated_at": None,
+                "expired_at": None,
+                "breakout_timestamp": None,
+                "reference_boundary": float(p.reference_boundary) if p.reference_boundary is not None else None,
+            }
             for p in patterns
         }
         pat_map = {p.id: p for p in patterns}
         for ev in ev_rows:
             st = out[ev.chart_pattern_id]
             st["status"] = ev.new_status
-            if ev.event_type == "CONFIRMED":
+            if ev.event_type == "DETECTED" and ev.reference_boundary is not None:
+                st["reference_boundary"] = float(ev.reference_boundary)
+            elif ev.event_type == "CONFIRMED":
                 st["breakout_direction"] = pat_map[ev.chart_pattern_id].breakout_direction
                 st["retest_status"] = "RETEST_PENDING"
+                st["confirmed_at"] = ev.available_at
+                st["breakout_timestamp"] = ev.available_at
+                if ev.reference_boundary is not None:
+                    st["reference_boundary"] = float(ev.reference_boundary)
+            elif ev.event_type == "INVALIDATED":
+                st["invalidated_at"] = ev.available_at
+            elif ev.event_type == "EXPIRED":
+                st["expired_at"] = ev.available_at
             elif ev.event_type == "RETEST_CONFIRMED":
                 st["retest_status"] = "RETEST_CONFIRMED"
             elif ev.event_type == "POST_CONFIRMATION_FAILURE":
                 st["retest_status"] = "RETEST_FAILED"
+            elif ev.event_type == "RETEST_EXPIRED":
+                st["retest_status"] = "RETEST_EXPIRED"
         return out

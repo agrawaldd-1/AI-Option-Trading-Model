@@ -18,7 +18,7 @@ def test_chart_pattern_registry_and_yaml_config() -> None:
     cfg = load_chart_patterns_config()
     defs = CHART_PATTERN_REGISTRY.list_definitions()
     assert len(defs) == 18
-    assert cfg.version == "1.0.0"
+    assert cfg.version == "1.0.1"
     assert cfg.source_versions.features == "1.0.1"
     assert cfg.source_versions.market_structure == "1.0.1"
 

@@ -27,6 +27,17 @@ def _detect_diamond(ctx: dict[str, Any], params: dict[str, Any], is_top: bool) -
         int(params["min_duration_bars"]), int(params["max_duration_bars"]), ctx["session_policy"],
     ):
         return None
+    if bar_idx > end_idx and not validate_swing_span(
+        bars, end_idx, bar_idx, timeframe, 1, int(params["max_duration_bars"]), ctx["session_policy"]
+    ):
+        return None
+
+    # Prior trend distinction: Diamond Top requires prior uptrend; Diamond Bottom requires prior downtrend
+    pre_idx = max(0, start_idx - 5)
+    if is_top and max(s.price for s in highs[:3]) < bars[pre_idx].low + atr * 0.5:
+        return None
+    if (not is_top) and bars[pre_idx].high - min(s.price for s in lows[:3]) < atr * 0.5:
+        return None
 
     # First segment: broadening; second segment: converging
     u1_s, u1_i, _ = fit_linear_trendline([float(s.pivot_bar_index) for s in highs[:2]], [s.price for s in highs[:2]])
@@ -45,6 +56,8 @@ def _detect_diamond(ctx: dict[str, Any], params: dict[str, Any], is_top: bool) -
 
     u_curr = project_trendline(u2_s, u2_i, float(bar_idx))
     l_curr = project_trendline(l2_s, l2_i, float(bar_idx))
+    if u_curr <= l_curr:
+        return None
     anchors = [
         ChartAnchorRecord("DIAMOND_ANCHOR", s.uid, s.swing_type, s.price, s.pivot_timestamp, s.confirmation_timestamp, s.available_at, s.pivot_bar_index)
         for s in all_s

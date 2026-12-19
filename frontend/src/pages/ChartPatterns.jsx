@@ -16,6 +16,7 @@ export default function ChartPatterns() {
   const [timeframe, setTimeframe] = useState("15m");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [typeFilter, setTypeFilter] = useState("ALL");
+  const [asOfTimestamp, setAsOfTimestamp] = useState("");
 
   const [patterns, setPatterns] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -33,10 +34,11 @@ export default function ChartPatterns() {
       return;
     }
     try {
+      const asOfIso = asOfTimestamp ? new Date(asOfTimestamp).toISOString() : null;
       const [detRes, serRes] = await Promise.all([
-        fetchChartPatternDetail(pat.id),
+        fetchChartPatternDetail(pat.id, asOfIso),
         fetchTechnicalSeries("NSE:NIFTY50-INDEX", timeframe, 120, {
-          end_ts: new Date(new Date(pat.detected_at).getTime() + 15 * (TF_MS[timeframe] || 900000)).toISOString(),
+          end_ts: asOfIso || new Date(new Date(pat.detected_at).getTime() + 15 * (TF_MS[timeframe] || 900000)).toISOString(),
         }),
       ]);
       setDetail(detRes);
@@ -53,6 +55,7 @@ export default function ChartPatterns() {
       const params = { symbol: "NSE:NIFTY50-INDEX", timeframe, limit: 50 };
       if (statusFilter !== "ALL") params.status = statusFilter;
       if (typeFilter !== "ALL") params.pattern_type = typeFilter;
+      if (asOfTimestamp) params.as_of_timestamp = new Date(asOfTimestamp).toISOString();
 
       const [histRes, statRes, qualRes, serRes] = await Promise.all([
         fetchChartPatternHistory(params),
@@ -80,7 +83,7 @@ export default function ChartPatterns() {
 
   useEffect(() => {
     loadAll();
-  }, [timeframe, statusFilter, typeFilter]);
+  }, [timeframe, statusFilter, typeFilter, asOfTimestamp]);
 
   const latestQual = quality?.items?.[0];
 
@@ -126,13 +129,35 @@ export default function ChartPatterns() {
             <option value="INVERSE_HEAD_AND_SHOULDERS">Inverse H&amp;S</option>
             <option value="RISING_WEDGE">Rising Wedge</option>
             <option value="FALLING_WEDGE">Falling Wedge</option>
+            <option value="ROUNDING_TOP">Rounding Top</option>
+            <option value="ROUNDING_BOTTOM">Rounding Bottom</option>
             <option value="BULL_FLAG">Bull Flag</option>
             <option value="BEAR_FLAG">Bear Flag</option>
             <option value="ASCENDING_TRIANGLE">Ascending Triangle</option>
             <option value="DESCENDING_TRIANGLE">Descending Triangle</option>
             <option value="SYMMETRICAL_TRIANGLE">Symmetrical Triangle</option>
             <option value="RECTANGLE">Rectangle</option>
+            <option value="CUP_AND_HANDLE">Cup &amp; Handle</option>
+            <option value="BROADENING_FORMATION">Broadening Formation</option>
+            <option value="DIAMOND_TOP">Diamond Top</option>
+            <option value="DIAMOND_BOTTOM">Diamond Bottom</option>
           </select>
+          <input
+            type="datetime-local"
+            aria-label="As-Of Timestamp"
+            value={asOfTimestamp}
+            onChange={(e) => setAsOfTimestamp(e.target.value)}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm text-slate-200"
+          />
+          {asOfTimestamp && (
+            <button
+              type="button"
+              onClick={() => setAsOfTimestamp("")}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-700"
+            >
+              Clear As-Of
+            </button>
+          )}
           <button
             type="button"
             onClick={loadAll}
@@ -187,7 +212,10 @@ export default function ChartPatterns() {
           <div className="mt-2 grid gap-2 text-xs text-slate-300 md:grid-cols-3">
             <div>Formation: {detail.formation_start} → {detail.formation_end}</div>
             <div>Boundary: {detail.reference_boundary ?? "N/A"} | Invalidation: {detail.invalidation_level ?? "N/A"}</div>
-            <div>Retest: {detail.retest_status} | Breakout: {detail.breakout_direction || "N/A"}</div>
+            <div>
+              Retest: {detail.retest_status} | Breakout: {detail.breakout_direction || "N/A"}
+              {detail.confirmed_at ? ` @ ${detail.confirmed_at}` : ""}
+            </div>
           </div>
           {detail.evidence?.length > 0 && (
             <ul className="mt-2 list-disc pl-5 text-xs text-slate-300">

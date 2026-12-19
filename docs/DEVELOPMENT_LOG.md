@@ -131,3 +131,17 @@
   - `5m`: `89,775` candles -> `3,292` Flag patterns (`CONFIRMED` 1,811, `EXPIRED` 45, `INVALIDATED` 1,436; `45.12s`, `1,730.11 MB`).
 - Added `/api/v1/chart-patterns/*` and frontend `/chart-patterns` (`ChartPatterns.jsx`).
 - Verified `pytest -v` (`73 passed`), `vitest --run` (`5 test files, 6 tests passed`), and `vite build` (`4.40s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS live integration remains deferred, and Phase 8 has not started.
+
+## Phase 7.1 — Chart Pattern Correctness & Lifecycle Validation (`v1.0.1`)
+- Bumped `configs/chart_patterns.yaml` to `version: "1.0.1"` (preserving `v1.0.0` records in PostgreSQL) and added `REQUIRED_CHART_PATTERN_PARAMS` validation for all 18 detectors in `configuration.py`.
+- Fixed direction-aware breakout & retest boundaries in `confirmation.py` so neutral patterns persist the actual broken boundary and `breakout_direction` and never confirm retests on inside-range recoveries.
+- Added apex/crossed-boundary expiration in `lifecycle.py`, stale-before-`available_at` rejection in `engine.py`, mandatory finite positive ATR validation in `confirmation.py`, NSE calendar-aware continuity in `swing_sequences.py`, `RETEST_EXPIRED` enforcement, `15:30 IST` session-close expiration, and full `as_of_timestamp` lifecycle reconstruction in `repositories/chart_patterns.py` & `api/v1/chart_patterns.py`.
+- Strengthened prior-trend context, flag parallelism/width, cup-handle right-rim chronology, and Diamond Top/Bottom distinction; isolated upstream Phase 6 swing snapshots and expanded `quality.py` prefix parity with atomic rollback & job cancellation support.
+- Updated `ChartPatterns.jsx` (all 18 patterns, `as_of_timestamp` selector) and `CandlestickChart.jsx` (sloped trendlines/necklines and breakout markers).
+- Recomputed NIFTY 50 (`NSE:NIFTY50-INDEX`) `v1.0.1` across all 4 timeframes (`quality_audit_status="PASSED"`, `prefix_parity_passed=True`, `0` duplicates, `0` timestamp violations):
+  - `1d`: `1,452` candles -> `354` patterns (`3.73s`, `226.77 MB`).
+  - `1h`: `8,380` candles -> `737` patterns (`25.43s`, `236.61 MB`).
+  - `15m`: `29,947` candles -> `9,366` patterns (`29.57s`, `747.05 MB`).
+  - `5m`: `89,775` candles -> `1,705` patterns (`40.45s`, `1,714.47 MB`).
+  - Total `v1.0.1`: `12,162` patterns (`CONFIRMED` `6,965`, `INVALIDATED` `3,505`, `EXPIRED` `1,691`, `PENDING_CONFIRMATION` `1`; retests: `RETEST_CONFIRMED` `3,370`, `RETEST_EXPIRED` `2,952`, `RETEST_FAILED` `637`, `RETEST_PENDING` `6`, `NONE` `5,197`).
+- Verified `pytest -v` (`81 passed`), `vitest --run` (`5 test files, 6 tests passed`), and `vite build` (`4.78s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS live integration remains deferred, and Phase 8 has not started.

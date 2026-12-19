@@ -18,7 +18,7 @@ from app.models.market_structure import StructureStateSnapshot, SwingPoint
 from app.models.patterns import DetectedPattern
 from app.repositories.chart_patterns import ChartPatternRepository
 from app.services.chart_patterns.configuration import ChartPatternsConfig, load_chart_patterns_config
-from app.services.chart_patterns.engine import scan_chart_patterns
+from app.services.chart_patterns.engine import ChartPatternReplayCancelled, scan_chart_patterns
 from app.services.chart_patterns.quality import audit_chart_pattern_quality
 from app.services.market_structure.base import SwingPointRecord
 from app.services.patterns.geometry import CandleBar
@@ -127,10 +127,44 @@ def run_chart_pattern_historical_replay(
             )
         ]
 
+        # Isolate upstream Phase 6 swings to a single compatible dataset snapshot
+        sw_ds = db.execute(
+            select(SwingPoint.dataset_version)
+            .where(
+                SwingPoint.instrument_id == instrument_id,
+                SwingPoint.timeframe == timeframe,
+                SwingPoint.structure_version == cfg.source_versions.market_structure,
+            )
+            .order_by(SwingPoint.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+
+        feat_cnt = db.execute(
+            select(MarketFeature.id)
+            .where(
+                MarketFeature.instrument_id == instrument_id,
+                MarketFeature.timeframe == timeframe,
+                MarketFeature.feature_version == cfg.source_versions.features,
+            )
+            .order_by(MarketFeature.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+
+        pat_cnt = db.execute(
+            select(DetectedPattern.id)
+            .where(
+                DetectedPattern.instrument_id == instrument_id,
+                DetectedPattern.timeframe == timeframe,
+                DetectedPattern.pattern_version == cfg.source_versions.candlestick_patterns,
+            )
+            .order_by(DetectedPattern.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+
         if bars:
             h = hashlib.sha256()
             h.update(
-                f"{inst.symbol}:{timeframe}:{cfg.source_versions.features}:{cfg.source_versions.market_structure}".encode("utf-8")
+                f"{inst.symbol}:{timeframe}:{cfg.source_versions.features}:{feat_cnt}:{cfg.source_versions.market_structure}:{sw_ds}:{cfg.source_versions.candlestick_patterns}:{pat_cnt}".encode("utf-8")
             )
             for b in bars:
                 h.update(f"|{b.timestamp.isoformat()},{b.open},{b.high},{b.low},{b.close},{b.volume}".encode("utf-8"))
@@ -140,28 +174,29 @@ def run_chart_pattern_historical_replay(
 
         bar_idx_by_ts = {b.timestamp: idx for idx, b in enumerate(bars)}
 
-        # Load Phase 6 v1.0.1 confirmed swings
-        sw_rows = list(
-            db.execute(
-                select(
-                    SwingPoint.id,
-                    SwingPoint.swing_type,
-                    SwingPoint.price,
-                    SwingPoint.pivot_timestamp,
-                    SwingPoint.confirmation_timestamp,
-                    SwingPoint.available_at,
-                    SwingPoint.prominence_atr,
-                    SwingPoint.structure_label,
-                    SwingPoint.is_protected,
-                )
-                .where(
-                    SwingPoint.instrument_id == instrument_id,
-                    SwingPoint.timeframe == timeframe,
-                    SwingPoint.structure_version == cfg.source_versions.market_structure,
-                )
-                .order_by(SwingPoint.pivot_timestamp.asc())
-            ).all()
+        # Load Phase 6 confirmed swings from the isolated compatible snapshot
+        sw_stmt = (
+            select(
+                SwingPoint.id,
+                SwingPoint.swing_type,
+                SwingPoint.price,
+                SwingPoint.pivot_timestamp,
+                SwingPoint.confirmation_timestamp,
+                SwingPoint.available_at,
+                SwingPoint.prominence_atr,
+                SwingPoint.structure_label,
+                SwingPoint.is_protected,
+            )
+            .where(
+                SwingPoint.instrument_id == instrument_id,
+                SwingPoint.timeframe == timeframe,
+                SwingPoint.structure_version == cfg.source_versions.market_structure,
+            )
+            .order_by(SwingPoint.pivot_timestamp.asc())
         )
+        if sw_ds is not None:
+            sw_stmt = sw_stmt.where(SwingPoint.dataset_version == sw_ds)
+        sw_rows = list(db.execute(sw_stmt).all())
         swings = [
             SwingPointRecord(
                 uid=f"SW:{r[0]}",
@@ -252,20 +287,52 @@ def run_chart_pattern_historical_replay(
             start_i = max(0, end_i - 5)
             return [p for p in pat_objs[start_i:end_i] if p.confirmed_at is not None and p.confirmed_at <= ts]
 
-        patterns, events = scan_chart_patterns(
-            bars=bars,
-            swings=swings,
-            instrument=inst.symbol,
-            timeframe=timeframe,
-            config=cfg,
-            feature_lookup=_feat_fn,
-            htf_lookup=_htf_fn,
-            structure_state_lookup=_struct_fn,
-            patterns_lookup=_pat_fn,
-            dataset_version=dataset_version,
-        )
+        def _is_cancelled() -> bool:
+            status = db.execute(
+                select(ChartPatternDetectionJob.job_status).where(ChartPatternDetectionJob.id == job.id)
+            ).scalar_one_or_none()
+            return status == "CANCELLED"
 
-        written = repo.persist_patterns(instrument_id, timeframe, patterns, events, def_id_map, dataset_version)
+        try:
+            patterns, events = scan_chart_patterns(
+                bars=bars,
+                swings=swings,
+                instrument=inst.symbol,
+                timeframe=timeframe,
+                config=cfg,
+                feature_lookup=_feat_fn,
+                htf_lookup=_htf_fn,
+                structure_state_lookup=_struct_fn,
+                patterns_lookup=_pat_fn,
+                dataset_version=dataset_version,
+                cancel_check=_is_cancelled,
+            )
+        except ChartPatternReplayCancelled:
+            db.rollback()
+            elapsed = round(max(time.perf_counter() - t0, 1e-6), 4)
+            persisted = db.get(ChartPatternDetectionJob, job.id)
+            if persisted:
+                persisted.job_status = "CANCELLED"
+                persisted.computation_duration = elapsed
+                persisted.completed_at = datetime.now(timezone.utc)
+                db.commit()
+                db.refresh(persisted)
+                return persisted
+            return job
+
+        if _is_cancelled():
+            db.rollback()
+            elapsed = round(max(time.perf_counter() - t0, 1e-6), 4)
+            persisted = db.get(ChartPatternDetectionJob, job.id)
+            if persisted:
+                persisted.job_status = "CANCELLED"
+                persisted.computation_duration = elapsed
+                persisted.completed_at = datetime.now(timezone.utc)
+                db.commit()
+                db.refresh(persisted)
+                return persisted
+            return job
+
         qual = audit_chart_pattern_quality(
             bars=bars,
             swings=swings,
@@ -296,6 +363,8 @@ def run_chart_pattern_historical_replay(
             db.commit()
             db.refresh(job)
             return job
+
+        written = repo.persist_patterns(instrument_id, timeframe, patterns, events, def_id_map, dataset_version)
 
         db.add(ChartPatternQualityReport(job_id=job.id, **qual))
         job.processed_candles = len(bars)

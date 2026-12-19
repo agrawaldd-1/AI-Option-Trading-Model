@@ -16,8 +16,16 @@ def _b(idx: int, o: float, h: float, l: float, c: float) -> CandleBar:
 
 
 def _b1h(idx: int, o: float, h: float, l: float, c: float) -> CandleBar:
-    ts = (datetime(2025, 11, 27, 9, 15, tzinfo=IST) + timedelta(hours=idx)).astimezone(UTC)
-    return CandleBar(timestamp=ts, candle_close_time=ts + timedelta(hours=1), open=o, high=h, low=l, close=c)
+    day_offset, slot = divmod(idx, 7)
+    d = datetime(2025, 11, 24, 9, 15, tzinfo=IST)  # Monday
+    days_added = 0
+    while days_added < day_offset:
+        d += timedelta(days=1)
+        if d.weekday() < 5:
+            days_added += 1
+    ts = (d + timedelta(hours=slot)).astimezone(UTC)
+    close_m = 15 if slot == 6 else 60
+    return CandleBar(timestamp=ts, candle_close_time=ts + timedelta(minutes=close_m), open=o, high=h, low=l, close=c)
 
 
 def _sw(uid: str, stype: str, price: float, idx: int, bars: list[CandleBar]) -> SwingPointRecord:
@@ -26,7 +34,7 @@ def _sw(uid: str, stype: str, price: float, idx: int, bars: list[CandleBar]) -> 
 
 def test_broadening_and_diamond_patterns() -> None:
     cfg = load_chart_patterns_config()
-    bars = [_b(i, 100, 105, 95, 102) for i in range(30)]
+    bars = [_b(i, 100, 105, 95, 102) for i in range(25)]
 
     sw_broad = [_sw("H1", "SWING_HIGH", 110.0, 2, bars), _sw("L1", "SWING_LOW", 100.0, 5, bars), _sw("H2", "SWING_HIGH", 116.0, 10, bars), _sw("L2", "SWING_LOW", 94.0, 14, bars)]
     res_b = CHART_PATTERN_REGISTRY.get_detector("BROADENING_FORMATION")(
@@ -45,7 +53,9 @@ def test_broadening_and_diamond_patterns() -> None:
         {"bars": bars_1h, "bar_idx": 20, "swings": sw_diam, "timeframe": "1h", "atr": 3.0, "session_policy": "allow_multi_session_with_age_cap"},
         cfg.patterns["DIAMOND_TOP"].model_dump(),
     ) is not None
+    # Diamond bottom requires prior downtrend
+    bars_1h_dn = [_b1h(i, 120, 125, 115, 118) for i in range(30)]
     assert CHART_PATTERN_REGISTRY.get_detector("DIAMOND_BOTTOM")(
-        {"bars": bars_1h, "bar_idx": 20, "swings": sw_diam, "timeframe": "1h", "atr": 3.0, "session_policy": "allow_multi_session_with_age_cap"},
+        {"bars": bars_1h_dn, "bar_idx": 20, "swings": sw_diam, "timeframe": "1h", "atr": 3.0, "session_policy": "allow_multi_session_with_age_cap"},
         cfg.patterns["DIAMOND_BOTTOM"].model_dump(),
     ) is not None

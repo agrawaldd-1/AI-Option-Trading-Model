@@ -50,6 +50,12 @@ def _serialize_cp(
     eff_status = recon["status"] if recon else p.status
     eff_bdir = recon["breakout_direction"] if recon else p.breakout_direction
     eff_retest = recon["retest_status"] if recon else p.retest_status
+    eff_conf = recon["confirmed_at"] if recon else p.confirmed_at
+    eff_inv = recon["invalidated_at"] if recon else p.invalidated_at
+    eff_exp = recon["expired_at"] if recon else p.expired_at
+    eff_b_ts = recon["breakout_timestamp"] if recon else p.breakout_timestamp
+    eff_ref = recon["reference_boundary"] if recon else (float(p.reference_boundary) if p.reference_boundary is not None else None)
+    anchor_ts_by_idx = {a.bar_index: a.pivot_timestamp for a in (anchors or [])}
     return {
         "id": p.id,
         "pattern_uid": p.pattern_uid,
@@ -63,12 +69,13 @@ def _serialize_cp(
         "formation_end": p.formation_end.isoformat(),
         "detected_at": p.detected_at.isoformat(),
         "available_at": p.available_at.isoformat(),
-        "confirmed_at": p.confirmed_at.isoformat() if (recon is None or eff_status == "CONFIRMED") and p.confirmed_at else None,
-        "invalidated_at": p.invalidated_at.isoformat() if (recon is None or eff_status == "INVALIDATED") and p.invalidated_at else None,
-        "expired_at": p.expired_at.isoformat() if (recon is None or eff_status == "EXPIRED") and p.expired_at else None,
+        "confirmed_at": eff_conf.isoformat() if eff_conf else None,
+        "invalidated_at": eff_inv.isoformat() if eff_inv else None,
+        "expired_at": eff_exp.isoformat() if eff_exp else None,
+        "breakout_timestamp": eff_b_ts.isoformat() if eff_b_ts else None,
         "breakout_direction": eff_bdir,
         "retest_status": eff_retest,
-        "reference_boundary": float(p.reference_boundary) if p.reference_boundary is not None else None,
+        "reference_boundary": eff_ref,
         "invalidation_level": float(p.invalidation_level) if p.invalidation_level is not None else None,
         "pattern_height": p.pattern_height,
         "geometry_score": p.geometry_score,
@@ -86,6 +93,7 @@ def _serialize_cp(
                 "swing_uid": a.swing_uid,
                 "swing_type": a.swing_type,
                 "price": float(a.price),
+                "bar_index": a.bar_index,
                 "pivot_timestamp": a.pivot_timestamp.isoformat(),
                 "available_at": a.available_at.isoformat(),
             }
@@ -96,6 +104,10 @@ def _serialize_cp(
                 "boundary_name": b.boundary_name,
                 "slope": b.slope,
                 "intercept": b.intercept,
+                "start_bar_index": b.start_bar_index,
+                "end_bar_index": b.end_bar_index,
+                "start_timestamp": anchor_ts_by_idx.get(b.start_bar_index, p.formation_start).isoformat(),
+                "end_timestamp": anchor_ts_by_idx.get(b.end_bar_index, p.formation_end).isoformat(),
                 "start_price": float(b.start_price),
                 "end_price": float(b.end_price),
                 "touches": b.touches,

@@ -16,8 +16,17 @@ def _b(idx: int, o: float, h: float, l: float, c: float) -> CandleBar:
 
 
 def _b1h(idx: int, o: float, h: float, l: float, c: float) -> CandleBar:
-    ts = (datetime(2025, 11, 27, 9, 15, tzinfo=IST) + timedelta(hours=idx)).astimezone(UTC)
-    return CandleBar(timestamp=ts, candle_close_time=ts + timedelta(hours=1), open=o, high=h, low=l, close=c)
+    # Step through valid NSE 1h session bars (7 bars/day: 09:15..15:15 IST, skipping weekends)
+    day_offset, slot = divmod(idx, 7)
+    d = datetime(2025, 11, 24, 9, 15, tzinfo=IST)  # Monday
+    days_added = 0
+    while days_added < day_offset:
+        d += timedelta(days=1)
+        if d.weekday() < 5:
+            days_added += 1
+    ts = (d + timedelta(hours=slot)).astimezone(UTC)
+    close_m = 15 if slot == 6 else 60
+    return CandleBar(timestamp=ts, candle_close_time=ts + timedelta(minutes=close_m), open=o, high=h, low=l, close=c)
 
 
 def _sw(uid: str, stype: str, price: float, idx: int, bars: list[CandleBar]) -> SwingPointRecord:
