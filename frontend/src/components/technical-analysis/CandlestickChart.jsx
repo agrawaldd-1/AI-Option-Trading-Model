@@ -4,6 +4,13 @@ export default function CandlestickChart({
   showBands = false,
   patterns = [],
   selectedPatternId = null,
+  swings = [],
+  structureEvents = [],
+  zones = [],
+  setups = [],
+  selectedSetupId = null,
+  overlays = {},
+  priceLevels = null,
 }) {
   if (!series.length) {
     const tsIndex = new Map(
@@ -123,6 +130,105 @@ export default function CandlestickChart({
             />
           </>
         )}
+
+        {overlays.zones &&
+          zones
+            .filter((z) => !z.zone_type?.includes("FVG"))
+            .map((z) => {
+              const yTop = yScale(Number(z.zone_high));
+              const yBot = yScale(Number(z.zone_low));
+              const fill = z.direction === "BULLISH" ? "rgba(52, 211, 153, 0.14)" : "rgba(251, 113, 133, 0.14)";
+              const stroke = z.direction === "BULLISH" ? "#34d399" : "#fb7185";
+              return (
+                <rect
+                  key={`zone-${z.id}`}
+                  x={padX}
+                  y={Math.min(yTop, yBot)}
+                  width={width - padX * 2}
+                  height={Math.max(Math.abs(yBot - yTop), 2)}
+                  fill={fill}
+                  stroke={stroke}
+                  strokeOpacity="0.4"
+                  strokeWidth="0.8"
+                />
+              );
+            })}
+
+        {overlays.fvg &&
+          zones
+            .filter((z) => z.zone_type?.includes("FVG"))
+            .map((z) => {
+              const yTop = yScale(Number(z.zone_high));
+              const yBot = yScale(Number(z.zone_low));
+              return (
+                <rect
+                  key={`fvg-${z.id}`}
+                  x={padX}
+                  y={Math.min(yTop, yBot)}
+                  width={width - padX * 2}
+                  height={Math.max(Math.abs(yBot - yTop), 2)}
+                  fill="rgba(56, 189, 248, 0.12)"
+                  stroke="#38bdf8"
+                  strokeDasharray="2 2"
+                  strokeWidth="0.8"
+                />
+              );
+            })}
+
+        {overlays.levels && priceLevels?.pdh != null && (
+          <line x1={padX} y1={yScale(Number(priceLevels.pdh))} x2={width - padX} y2={yScale(Number(priceLevels.pdh))} stroke="#eab308" strokeDasharray="5 3" strokeWidth="1" />
+        )}
+        {overlays.levels && priceLevels?.pdl != null && (
+          <line x1={padX} y1={yScale(Number(priceLevels.pdl))} x2={width - padX} y2={yScale(Number(priceLevels.pdl))} stroke="#eab308" strokeDasharray="5 3" strokeWidth="1" />
+        )}
+
+        {overlays.swings &&
+          swings.map((sw) => {
+            const idx = tsIndex.get(new Date(sw.pivot_timestamp).getTime());
+            if (idx === undefined) return null;
+            const x = padX + idx * stepX + stepX / 2;
+            const isHigh = sw.swing_type === "SWING_HIGH";
+            const y = isHigh ? Math.max(10, yScale(Number(sw.price)) - 6) : Math.min(height - 6, yScale(Number(sw.price)) + 10);
+            return (
+              <text key={`sw-${sw.id}`} x={x} y={y} textAnchor="middle" fill={isHigh ? "#fbbf24" : "#60a5fa"} fontSize="8">
+                {sw.structure_label || (isHigh ? "SH" : "SL")}
+              </text>
+            );
+          })}
+
+        {overlays.events &&
+          structureEvents
+            .filter((e) => ["BOS", "CHOCH", "LIQUIDITY_SWEEP"].includes(e.event_type))
+            .map((ev) => {
+              const idx = tsIndex.get(new Date(ev.detected_at).getTime() - 300000) ?? tsIndex.get(new Date(ev.origin_timestamp).getTime());
+              if (idx === undefined) return null;
+              const x = padX + idx * stepX + stepX / 2;
+              return (
+                <text key={`ev-${ev.id}`} x={x} y={14} textAnchor="middle" fill="#c084fc" fontSize="8">
+                  {ev.event_type}
+                </text>
+              );
+            })}
+
+        {overlays.setups &&
+          setups.map((st) => {
+            const idx = tsIndex.get(new Date(st.detected_at).getTime() - 300000);
+            if (idx === undefined) return null;
+            const x = padX + idx * stepX + stepX / 2;
+            const isSel = st.id === selectedSetupId;
+            const color = st.direction === "BULLISH" ? "#34d399" : st.direction === "BEARISH" ? "#fb7185" : "#94a3b8";
+            return (
+              <circle
+                key={`st-${st.id}`}
+                cx={x}
+                cy={height - 10}
+                r={isSel ? 5 : 3.5}
+                fill={color}
+                stroke={isSel ? "#ffffff" : "none"}
+                strokeWidth={isSel ? 1.5 : 0}
+              />
+            );
+          })}
 
         {patterns.map((pat) => {
           const idx = tsIndex.get(new Date(pat.pattern_end_timestamp).getTime());

@@ -1,0 +1,103 @@
+version: "1.0.0"
+supported_timeframes: ["5m", "15m", "1h", "1d"]
+
+source_versions:
+  features: "1.0.1"
+  candlestick_patterns: "1.0.0"
+  market_structure: "1.0.0"
+
+opening_range:
+  duration_minutes: 15
+  require_complete_range: true
+
+setup_lifecycle:
+  reset_at_session_close: true
+  missing_data_policy: "UNAVAILABLE"
+  ambiguous_bar_policy: "MARK_AMBIGUOUS"
+  default_confirmation_window: 3
+  max_active_age_bars: 30
+
+vwap_setups:
+  enabled: true
+  require_genuine_volume: true
+  allow_unvalidated_proxy: false
+
+setups:
+  OPENING_RANGE_BREAKOUT:
+    enabled: true
+    supported_timeframes: ["5m", "15m"]
+    confirmation_window: 2
+    min_break_atr: 0.10
+  PDH_BREAKOUT:
+    enabled: true
+    supported_timeframes: ["5m", "15m"]
+    confirmation_window: 2
+    min_break_atr: 0.10
+  PDL_BREAKDOWN:
+    enabled: true
+    supported_timeframes: ["5m", "15m"]
+    confirmation_window: 2
+    min_break_atr: 0.10
+  BREAKOUT_RETEST:
+    enabled: true
+    supported_timeframes: ["5m", "15m"]
+    confirmation_window: 3
+    retest_tolerance_atr: 0.35
+    lookback_break_bars: 12
+  FALSE_BREAKOUT:
+    enabled: true
+    supported_timeframes: ["5m", "15m"]
+    confirmation_window: 3
+    reclaim_window_bars: 3
+  RANGE_BREAKOUT:
+    enabled: true
+    supported_timeframes: ["5m", "15m", "1h"]
+    confirmation_window: 2
+    range_lookback_bars: 12
+    max_range_atr: 2.5
+  VWAP_BOUNCE:
+    enabled: true
+    supported_timeframes: ["5m", "15m"]
+    confirmation_window: 2
+    vwap_proximity_atr: 0.25
+  VWAP_REJECTION:
+    enabled: true
+    supported_timeframes: ["5m", "15m"]
+    confirmation_window: 2
+    vwap_proximity_atr: 0.25
+  GAP_UP_REVERSAL:
+    enabled: true
+    supported_timeframes: ["5m", "15m"]
+    confirmation_window: 3
+    min_gap_pct: 0.20
+  GAP_DOWN_REVERSAL:
+    enabled: true
+    supported_timeframes: ["5m", "15m"]
+    confirmation_window: 3
+    min_gap_pct: 0.20
+  GAP_FILL:
+    enabled: true
+    supported_timeframes: ["5m", "15m"]
+    confirmation_window: 5
+    min_gap_pct: 0.20
+  PDC_REJECTION:
+    enabled: true
+    supported_timeframes: ["5m", "15m"]
+    confirmation_window: 2
+    level_proximity_atr: 0.25
+  CPR_BREAKOUT:
+    enabled: true
+    supported_timeframes: ["5m", "15m"]
+    confirmation_window: 2
+    min_break_atr: 0.10
+  PIVOT_POINT_REJECTION:
+    enabled: true
+    supported_timeframes: ["5m", "15m"]
+    confirmation_window: 2
+    level_proximity_atr: 0.25
+  TREND_PULLBACK:
+    enabled: true
+    supported_timeframes: ["5m", "15m", "1h"]
+    confirmation_window: 3
+    pullback_atr_min: 0.30
+    pullback_atr_max: 2.00

@@ -1,0 +1,63 @@
+version: "1.0.0"
+supported_timeframes: ["5m", "15m", "1h", "1d"]
+
+source_versions:
+  features: "1.0.1"
+  candlestick_patterns: "1.0.0"
+
+context_staleness_seconds:
+  "5m": 600
+  "15m": 1800
+  "1h": 7200
+  "1d": 172800
+
+swings:
+  left_bars: 2
+  right_bars: 2
+  equal_tolerance_pct: 0.001
+  equal_tolerance_atr: 0.15
+  min_separation_bars: 2
+  min_prominence_atr: 0.25
+  session_boundary_policy: "strict_same_session"
+  tie_policy: "strict_first"
+
+structure_break:
+  confirmation: "candle_close"
+  min_break_atr: 0.10
+  min_break_pct: 0.0005
+
+liquidity_sweep:
+  min_breach_atr: 0.05
+  require_close_back_inside: true
+  multi_candle_window: 3
+  equal_cluster_min_touches: 2
+
+supply_demand:
+  max_base_candles: 4
+  max_base_body_ratio: 0.50
+  min_displacement_atr: 1.50
+  zone_convention: "body_to_wick"
+  max_age_bars: 200
+
+order_block:
+  max_origin_lookback: 5
+  min_displacement_atr: 1.50
+  require_bos: true
+  zone_convention: "full_range"
+  max_age_bars: 200
+
+fair_value_gap:
+  min_gap_atr: 0.10
+  require_consecutive_candles: true
+  max_age_bars: 200
+
+premium_discount:
+  equilibrium_tolerance_pct: 0.05
+
+inducement:
+  min_reclaim_bars: 3
+
+rejection_block:
+  min_rejection_wick_ratio: 0.45
+  zone_convention: "wick_range"
+  max_age_bars: 150

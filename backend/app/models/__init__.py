@@ -12,6 +12,15 @@ from app.models.features import (
 from app.models.ingestion_job import IngestionJob
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
+from app.models.market_structure import (
+    MarketStructureEvent,
+    MarketZone,
+    MarketZoneEvent,
+    StructureDetectionJob,
+    StructureQualityReport,
+    StructureStateSnapshot,
+    SwingPoint,
+)
 from app.models.patterns import (
     DetectedPattern,
     PatternDefinitionModel,
@@ -25,6 +34,12 @@ from app.models.phase3_data import (
     QuarantinedRecord,
 )
 from app.models.raw_market_data import RawMarketData
+from app.models.setups import (
+    DetectedSetup,
+    SetupDefinitionModel,
+    SetupDetectionJob,
+    SetupLifecycleEvent,
+)
 
 __all__ = [
     "Instrument",
@@ -46,4 +61,15 @@ __all__ = [
     "PatternLifecycleEvent",
     "PatternDetectionJob",
     "PatternQualityReport",
+    "SwingPoint",
+    "MarketStructureEvent",
+    "MarketZone",
+    "MarketZoneEvent",
+    "StructureStateSnapshot",
+    "StructureDetectionJob",
+    "StructureQualityReport",
+    "SetupDefinitionModel",
+    "DetectedSetup",
+    "SetupLifecycleEvent",
+    "SetupDetectionJob",
 ]
