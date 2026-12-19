@@ -87,6 +87,8 @@ def get_setup_definitions() -> dict[str, Any]:
 def get_active_setups(
     symbol: str = "NSE:NIFTY50-INDEX",
     timeframe: SupportedTimeframe = "5m",
+    setup_version: str = "1.0.1",
+    feature_version: str = "1.0.1",
     as_of_timestamp: datetime | None = None,
     limit: int = Query(default=50, ge=1, le=500),
     db: Session = Depends(get_db),
@@ -95,7 +97,12 @@ def get_active_setups(
     if inst is None:
         raise HTTPException(status_code=404, detail=f"Instrument '{symbol}' not found.")
 
-    stmt = select(DetectedSetup).where(DetectedSetup.instrument_id == inst.id, DetectedSetup.timeframe == timeframe)
+    stmt = select(DetectedSetup).where(
+        DetectedSetup.instrument_id == inst.id,
+        DetectedSetup.timeframe == timeframe,
+        DetectedSetup.setup_version == setup_version,
+        DetectedSetup.feature_version == feature_version,
+    )
     if as_of_timestamp is not None:
         stmt = stmt.where(DetectedSetup.available_at <= as_of_timestamp)
         rows = list(db.execute(stmt.order_by(DetectedSetup.detected_at.desc())).scalars().all())
@@ -115,8 +122,8 @@ def get_setup_history(
     setup_name: str | None = None,
     direction: str | None = None,
     status: str | None = None,
-    setup_version: str | None = None,
-    feature_version: str | None = None,
+    setup_version: str = "1.0.1",
+    feature_version: str = "1.0.1",
     start_ts: datetime | None = None,
     end_ts: datetime | None = None,
     as_of_timestamp: datetime | None = None,
@@ -165,13 +172,19 @@ def get_setup_history(
 def get_setup_statistics(
     symbol: str = "NSE:NIFTY50-INDEX",
     timeframe: SupportedTimeframe | None = None,
+    setup_version: str = "1.0.1",
+    feature_version: str = "1.0.1",
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     inst = db.execute(select(Instrument).where(Instrument.symbol == symbol).limit(1)).scalar_one_or_none()
     if inst is None:
         raise HTTPException(status_code=404, detail=f"Instrument '{symbol}' not found.")
 
-    flt = [DetectedSetup.instrument_id == inst.id]
+    flt = [
+        DetectedSetup.instrument_id == inst.id,
+        DetectedSetup.setup_version == setup_version,
+        DetectedSetup.feature_version == feature_version,
+    ]
     if timeframe:
         flt.append(DetectedSetup.timeframe == timeframe)
 

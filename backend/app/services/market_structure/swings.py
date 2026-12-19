@@ -2,7 +2,8 @@ from typing import Sequence
 
 from app.services.market_structure.base import SwingPointRecord
 from app.services.market_structure.configuration import SwingsConfig
-from app.services.patterns.geometry import IST, CandleBar
+from app.services.patterns.geometry import IST, TIMEFRAME_SECONDS, CandleBar
+from app.services.patterns.validation import is_valid_candle_bar
 
 
 def detect_causal_swing_at_bar(
@@ -16,7 +17,7 @@ def detect_causal_swing_at_bar(
 ) -> list[SwingPointRecord]:
     """
     Causal swing detection at bar_idx: pivot at (bar_idx - cfg.right_bars) is confirmed
-    ONLY after bar_idx closes. Reuses Phase 4 right-confirmation window semantics.
+    ONLY after bar_idx closes. Enforces exact candle intervals and quality across the window.
     """
     needed = cfg.left_bars + cfg.right_bars + 1
     if bar_idx + 1 < needed:
@@ -29,10 +30,21 @@ def detect_causal_swing_at_bar(
     pivot_bar = bars[pivot_idx]
     confirm_bar = bars[bar_idx]
 
-    if timeframe != "1d" and cfg.session_boundary_policy == "strict_same_session":
-        p_date = pivot_bar.timestamp.astimezone(IST).date()
-        if any(b.timestamp.astimezone(IST).date() != p_date for b in window):
+    if any(not is_valid_candle_bar(b, timeframe) for b in window):
+        return []
+
+    if timeframe != "1d":
+        expected_sec = TIMEFRAME_SECONDS.get(timeframe)
+        if expected_sec is None:
             return []
+        for prev_b, curr_b in zip(window, window[1:]):
+            if (curr_b.timestamp - prev_b.timestamp).total_seconds() != expected_sec:
+                return []
+            if (
+                cfg.session_boundary_policy == "strict_same_session"
+                and prev_b.timestamp.astimezone(IST).date() != curr_b.timestamp.astimezone(IST).date()
+            ):
+                return []
 
     out: list[SwingPointRecord] = []
     highs = [b.high for b in window]

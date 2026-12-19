@@ -141,8 +141,15 @@ def run_phase6_historical_replay(
         ]
 
         if bars:
-            ds_sig = f"{inst.symbol}:{timeframe}:{len(bars)}:{bars[0].timestamp.isoformat()}:{bars[-1].timestamp.isoformat()}"
-            dataset_version = f"pg_{hashlib.sha256(ds_sig.encode('utf-8')).hexdigest()[:12]}"
+            h = hashlib.sha256()
+            h.update(
+                f"{inst.symbol}:{timeframe}:{ms_cfg.source_versions.features}:{ms_cfg.source_versions.candlestick_patterns}".encode("utf-8")
+            )
+            for b in bars:
+                h.update(
+                    f"|{b.timestamp.isoformat()},{b.open},{b.high},{b.low},{b.close},{b.volume},{b.source_version}".encode("utf-8")
+                )
+            dataset_version = f"pg_{h.hexdigest()[:12]}"
         else:
             dataset_version = "pg_empty"
 
@@ -239,32 +246,50 @@ def run_phase6_historical_replay(
             setup_config=st_cfg,
             ms_result=ms_res,
             setups=setups,
+            setup_events=setup_events,
             feature_lookup=_feat_fn,
+            htf_context_lookup=_htf_ctx_fn,
+            confirmed_patterns_lookup=_pat_lookup,
         )
-        db.add(StructureQualityReport(job_id=ms_job.id, **qual))
 
         elapsed = round(max(time.perf_counter() - t0, 1e-6), 4)
         peak_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2)
         now_utc = datetime.now(timezone.utc)
-        final_status = "COMPLETED" if qual["quality_audit_status"] == "PASSED" else "FAILED"
-        err_msg = None if final_status == "COMPLETED" else f"Phase 6 quality audit failed: {qual}"
 
+        if qual["quality_audit_status"] != "PASSED":
+            # Roll back generated records so failed audits never publish invalid data
+            db.rollback()
+            err_msg = f"Phase 6 quality audit failed: {qual}"
+            db.add(StructureQualityReport(job_id=ms_job.id, **qual))
+            for j in (db.get(StructureDetectionJob, ms_job.id), db.get(SetupDetectionJob, st_job.id)):
+                if j:
+                    j.job_status = "FAILED"
+                    j.error_details = err_msg
+                    j.computation_duration = elapsed
+                    j.peak_memory_mb = peak_mb
+                    j.completed_at = now_utc
+            db.commit()
+            db.refresh(ms_job)
+            db.refresh(st_job)
+            return ms_job, st_job
+
+        db.add(StructureQualityReport(job_id=ms_job.id, **qual))
         ms_job.processed_candles = len(bars)
         ms_job.swings_count = ms_counts["swings"]
         ms_job.events_count = ms_counts["events"]
         ms_job.zones_count = ms_counts["zones"]
         ms_job.computation_duration = elapsed
         ms_job.peak_memory_mb = peak_mb
-        ms_job.job_status = final_status
-        ms_job.error_details = err_msg
+        ms_job.job_status = "COMPLETED"
+        ms_job.error_details = None
         ms_job.completed_at = now_utc
 
         st_job.processed_candles = len(bars)
         st_job.detected_setups_count = written_setups
         st_job.computation_duration = elapsed
         st_job.peak_memory_mb = peak_mb
-        st_job.job_status = final_status
-        st_job.error_details = err_msg
+        st_job.job_status = "COMPLETED"
+        st_job.error_details = None
         st_job.completed_at = now_utc
 
         db.commit()

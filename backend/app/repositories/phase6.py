@@ -374,9 +374,9 @@ class Phase6Repository:
         self,
         zones: list[MarketZone],
         as_of_timestamp: datetime | None,
-    ) -> dict[int, tuple[str, float]]:
+    ) -> dict[int, tuple[str, float, int]]:
         if as_of_timestamp is None or not zones:
-            return {z.id: (z.status, float(z.fill_percentage)) for z in zones}
+            return {z.id: (z.status, float(z.fill_percentage), int(z.touch_count)) for z in zones}
         zids = [z.id for z in zones]
         ev_rows = list(
             self._db.execute(
@@ -390,7 +390,11 @@ class Phase6Repository:
             .scalars()
             .all()
         )
-        out = {z.id: ("ACTIVE", 0.0) for z in zones}
+        out: dict[int, list[Any]] = {z.id: ["ACTIVE", 0.0, 0] for z in zones}
         for ev in ev_rows:
-            out[ev.zone_id] = (ev.new_status, float(ev.fill_percentage))
-        return out
+            entry = out[ev.zone_id]
+            entry[0] = ev.new_status
+            entry[1] = float(ev.fill_percentage)
+            if ev.event_type in ("TESTED", "TOUCHED", "PARTIALLY_FILLED", "FILLED"):
+                entry[2] += 1
+        return {zid: (v[0], v[1], v[2]) for zid, v in out.items()}

@@ -25,13 +25,15 @@ def test_phase6_full_vs_prefix_parity_and_future_mutation_invariance() -> None:
     feat_fn = lambda _: {"atr_14": 4.0, "pdh": 106.0, "pdl": 97.0, "pdc": 100.0, "ema_21": 102.0}
 
     ms_full = run_market_structure_engine(bars, "NSE:NIFTY50-INDEX", "5m", ms_cfg, feat_fn)
-    st_full, _ = scan_intraday_setups(
+    st_full, st_events = scan_intraday_setups(
         bars, "NSE:NIFTY50-INDEX", "5m", st_cfg,
         feature_lookup=feat_fn,
         structure_snapshots=ms_full.snapshots,
         structure_events=ms_full.events,
     )
-    qual = audit_structure_and_setups_quality(bars, "5m", ms_cfg, st_cfg, ms_full, st_full, feat_fn)
+    qual = audit_structure_and_setups_quality(
+        bars, "5m", ms_cfg, st_cfg, ms_full, st_full, setup_events=st_events, feature_lookup=feat_fn
+    )
     assert qual["quality_audit_status"] == "PASSED"
     assert qual["prefix_parity_passed"] is True
     assert qual["timestamp_violations"] == 0

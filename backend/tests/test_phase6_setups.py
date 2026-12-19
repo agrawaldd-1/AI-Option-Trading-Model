@@ -22,8 +22,8 @@ def test_all_15_setups_registered_and_vwap_unavailable_on_zero_volume() -> None:
     defs = SETUP_REGISTRY.list_definitions()
     assert len(defs) == 15
 
-    # Zero-volume NIFTY spot bars -> VWAP setups MUST return UNAVAILABLE
-    spot_bars = [_b(0, 100, 105, 99, 104, vol=0)]
+    # Zero-volume NIFTY spot bar after 09:30 IST -> VWAP setups MUST return UNAVAILABLE
+    spot_bars = [_b(3, 100, 105, 99, 104, vol=0)]
     setups, _ = scan_intraday_setups(
         spot_bars, "NSE:NIFTY50-INDEX", "5m", cfg,
         feature_lookup=lambda _: {"atr_14": 5.0, "vwap": None, "orh_15": 103.0, "orl_15": 98.0},

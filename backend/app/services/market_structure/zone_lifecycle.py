@@ -129,4 +129,13 @@ def update_zone_on_bar(
             fill_percentage=zone.fill_percentage,
             evidence=[f"touch_count={zone.touch_count}"],
         )
-    return None
+    return ZoneEventRecord(
+        zone_uid=zone.uid,
+        event_type="TOUCHED",
+        event_timestamp=bar.timestamp,
+        available_at=bar.candle_close_time,
+        previous_status=prev_status,
+        new_status=zone.status,
+        fill_percentage=zone.fill_percentage,
+        evidence=[f"touch_count={zone.touch_count}"],
+    )

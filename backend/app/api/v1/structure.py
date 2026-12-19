@@ -48,6 +48,7 @@ def _resolve_inst(db: Session, symbol: str) -> Instrument:
 @router.get("/overview")
 def get_structure_overview(
     symbol: str = "NSE:NIFTY50-INDEX",
+    structure_version: str = "1.0.1",
     as_of_timestamp: datetime | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -57,6 +58,7 @@ def get_structure_overview(
         stmt = select(StructureStateSnapshot).where(
             StructureStateSnapshot.instrument_id == inst.id,
             StructureStateSnapshot.timeframe == tf,
+            StructureStateSnapshot.structure_version == structure_version,
         )
         if as_of_timestamp is not None:
             stmt = stmt.where(StructureStateSnapshot.available_at <= as_of_timestamp)
@@ -84,13 +86,20 @@ def get_structure_overview(
 def get_swings(
     symbol: str = "NSE:NIFTY50-INDEX",
     timeframe: SupportedTimeframe = "15m",
+    structure_version: str = "1.0.1",
+    feature_version: str = "1.0.1",
     as_of_timestamp: datetime | None = None,
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     inst = _resolve_inst(db, symbol)
-    stmt = select(SwingPoint).where(SwingPoint.instrument_id == inst.id, SwingPoint.timeframe == timeframe)
+    stmt = select(SwingPoint).where(
+        SwingPoint.instrument_id == inst.id,
+        SwingPoint.timeframe == timeframe,
+        SwingPoint.structure_version == structure_version,
+        SwingPoint.feature_version == feature_version,
+    )
     if as_of_timestamp is not None:
         stmt = stmt.where(SwingPoint.available_at <= as_of_timestamp)
     rows = list(db.execute(stmt.order_by(SwingPoint.pivot_timestamp.desc()).limit(limit).offset(offset)).scalars().all())
@@ -121,6 +130,8 @@ def get_structure_events(
     timeframe: SupportedTimeframe = "15m",
     event_type: str | None = None,
     direction: str | None = None,
+    structure_version: str = "1.0.1",
+    feature_version: str = "1.0.1",
     as_of_timestamp: datetime | None = None,
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -130,6 +141,8 @@ def get_structure_events(
     stmt = select(MarketStructureEvent).where(
         MarketStructureEvent.instrument_id == inst.id,
         MarketStructureEvent.timeframe == timeframe,
+        MarketStructureEvent.structure_version == structure_version,
+        MarketStructureEvent.feature_version == feature_version,
     )
     if event_type:
         stmt = stmt.where(MarketStructureEvent.event_type == event_type.upper())
@@ -168,13 +181,18 @@ def get_market_zones(
     timeframe: SupportedTimeframe = "15m",
     zone_type: str | None = None,
     status: str | None = None,
+    structure_version: str = "1.0.1",
     as_of_timestamp: datetime | None = None,
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     inst = _resolve_inst(db, symbol)
-    stmt = select(MarketZone).where(MarketZone.instrument_id == inst.id, MarketZone.timeframe == timeframe)
+    stmt = select(MarketZone).where(
+        MarketZone.instrument_id == inst.id,
+        MarketZone.timeframe == timeframe,
+        MarketZone.structure_version == structure_version,
+    )
     if zone_type:
         stmt = stmt.where(MarketZone.zone_type == zone_type.upper())
     if as_of_timestamp is not None:
@@ -189,7 +207,7 @@ def get_market_zones(
         if status:
             stmt = stmt.where(MarketZone.status == status.upper())
         rows = list(db.execute(stmt.order_by(MarketZone.detected_at.desc()).limit(limit).offset(offset)).scalars().all())
-        state_map = {r.id: (r.status, float(r.fill_percentage)) for r in rows}
+        state_map = {r.id: (r.status, float(r.fill_percentage), int(r.touch_count)) for r in rows}
 
     return {
         "symbol": symbol,
@@ -207,7 +225,7 @@ def get_market_zones(
                 "available_at": r.available_at.isoformat(),
                 "status": state_map[r.id][0],
                 "fill_percentage": state_map[r.id][1],
-                "touch_count": r.touch_count,
+                "touch_count": state_map[r.id][2],
                 "evidence": r.evidence_json,
             }
             for r in rows

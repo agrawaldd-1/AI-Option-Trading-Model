@@ -4,7 +4,26 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+
+REQUIRED_SETUP_PARAMS: dict[str, tuple[str, ...]] = {
+    "OPENING_RANGE_BREAKOUT": ("min_break_atr",),
+    "PDH_BREAKOUT": ("min_break_atr",),
+    "PDL_BREAKDOWN": ("min_break_atr",),
+    "BREAKOUT_RETEST": ("retest_tolerance_atr", "lookback_break_bars"),
+    "FALSE_BREAKOUT": ("reclaim_window_bars",),
+    "RANGE_BREAKOUT": ("range_lookback_bars", "max_range_atr"),
+    "VWAP_BOUNCE": ("vwap_proximity_atr",),
+    "VWAP_REJECTION": ("vwap_proximity_atr",),
+    "GAP_UP_REVERSAL": ("min_gap_pct",),
+    "GAP_DOWN_REVERSAL": ("min_gap_pct",),
+    "GAP_FILL": ("min_gap_pct",),
+    "PDC_REJECTION": ("level_proximity_atr",),
+    "CPR_BREAKOUT": ("min_break_atr",),
+    "PIVOT_POINT_REJECTION": ("level_proximity_atr",),
+    "TREND_PULLBACK": ("pullback_atr_min", "pullback_atr_max"),
+}
 
 
 class SetupSourceVersionsConfig(BaseModel):
@@ -64,6 +83,21 @@ class IntradaySetupsConfig(BaseModel):
     setup_lifecycle: SetupLifecycleConfig = Field(default_factory=SetupLifecycleConfig)
     vwap_setups: VWAPSetupsConfig = Field(default_factory=VWAPSetupsConfig)
     setups: dict[str, SetupRuleConfig]
+
+    @model_validator(mode="after")
+    def validate_setups_against_registry(self) -> "IntradaySetupsConfig":
+        from app.services.intraday_setups.registry import SETUP_REGISTRY
+
+        registered = {d["setup_name"] for d in SETUP_REGISTRY.list_definitions()}
+        for name, rule in self.setups.items():
+            if registered and name not in registered:
+                raise ValueError(f"Unknown setup in configuration: {name}")
+            if name not in REQUIRED_SETUP_PARAMS:
+                raise ValueError(f"Unknown setup in configuration: {name}")
+            for req in REQUIRED_SETUP_PARAMS.get(name, ()):
+                if getattr(rule, req, None) is None:
+                    raise ValueError(f"Setup {name} is missing required configuration parameter: {req}")
+        return self
 
     @property
     def config_hash(self) -> str:

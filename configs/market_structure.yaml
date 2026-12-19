@@ -1,4 +1,4 @@
-version: "1.0.0"
+version: "1.0.1"
 supported_timeframes: ["5m", "15m", "1h", "1d"]
 
 source_versions:

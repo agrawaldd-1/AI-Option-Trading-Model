@@ -54,6 +54,8 @@ def detect_gap_down_reversal(ctx: dict[str, Any], params: dict[str, Any]) -> dic
 
 
 def detect_gap_fill(ctx: dict[str, Any], params: dict[str, Any]) -> dict[str, Any] | None:
+    if ctx.get("gap_fill_done"):
+        return None
     g = _gap_context(ctx["features"])
     if g is None:
         return None
