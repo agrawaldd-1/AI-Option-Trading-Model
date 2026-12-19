@@ -98,3 +98,15 @@
 - Track true dataset-version identity (source dataset checksum/snapshot version) end-to-end in `run_historical_pattern_replay` and `DetectedPattern.dataset_version`.
 - Emit explicit end-of-session `EXPIRED` lifecycle events at NSE market close (`15:30 IST`) even when no subsequent trading day candle is scanned.
 - Expand end-to-end PostgreSQL `as_of_timestamp` API leakage regression tests covering `GET /api/v1/patterns/history`, `/active`, and `/{pattern_id}`.
+
+## Phase 6 — Market Structure, Price Action & Intraday Setup Engine (Offline)
+- Implemented 17 causal Market Structure concepts in `backend/app/services/market_structure/` and 15 Intraday Research Setups + lifecycle state machine in `backend/app/services/intraday_setups/`, configured via `configs/market_structure.yaml` (`v1.0.0`) and `configs/intraday_setups.yaml` (`v1.0.0`).
+- Resolved Phase 5 technical backlog items: enforced higher-timeframe (`1h`, `1d`) & India VIX context staleness checks, tracked dataset snapshot identity (`dataset_version`), prevented future `breakout_direction` leakage, and enforced session-boundary expiration.
+- Generated and applied Alembic migration `9e977ad178a7` for all 11 Phase 6 PostgreSQL tables.
+- Executed NIFTY 50 (`NSE:NIFTY50-INDEX`) historical replay across all 4 timeframes (`quality_audit_status="PASSED"`, `prefix_parity_passed=True`, `0` duplicates, `0` timestamp violations):
+  - `1d`: `1,452` candles -> `377` swings, `983` events, `557` zones, `0` setups (`3.65s`, `254.39 MB`).
+  - `1h`: `8,380` candles -> `780` swings, `7,871` events, `2,526` zones, `2,282` setups (`19.66s`, `376.70 MB`).
+  - `15m`: `29,947` candles -> `6,486` swings, `32,471` events, `9,412` zones, `138,995` setups (`211.84s`, `958.86 MB`; includes `59,894` `UNAVAILABLE` VWAP detections due to zero spot volume).
+  - `5m`: `89,775` candles -> `22,558` swings, `97,406` events, `28,697` zones, `387,032` setups (`608.44s`, `2,380.14 MB`; includes `179,550` `UNAVAILABLE` VWAP detections due to zero spot volume).
+- Added `/api/v1/structure/*`, `/api/v1/setups/*`, and frontend `/structure` (`MarketStructure.jsx`) with overlay toggles and chart alignment.
+- Verified `pytest -v` (`57 passed`), `vitest --run` (`4 test files, 5 tests passed`), and `vite build` (`4.22s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS live integration remains deferred, and Phase 7 has not started.

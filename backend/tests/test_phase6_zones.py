@@ -43,16 +43,21 @@ def test_fvg_fill_supply_demand_order_block_and_premium_discount() -> None:
     ev2 = update_zone_on_bar(fvg, b4, 4)
     assert ev2 is not None and fvg.status == "INVALIDATED"
 
-    # Demand zone & Order Block at bar 1
-    sd_zones, _ = detect_supply_demand_at_bar(bars, 1, "5m", 5.0, cfg.supply_demand)
+    # Demand zone & Order Block at bar 2 (after compact base at bar 1)
+    sd_bars = [
+        _b(0, 100, 102, 99, 101),
+        _b(1, 101, 102.5, 99.5, 101.5),  # compact base (body_ratio=0.17 <= 0.50)
+        _b(2, 101.5, 112, 100, 111),     # strong bullish displacement (body=9.5, atr=5 -> 1.9 >= 1.5)
+    ]
+    sd_zones, _ = detect_supply_demand_at_bar(sd_bars, 2, "5m", 5.0, cfg.supply_demand)
     assert len(sd_zones) == 1 and sd_zones[0].zone_type == "DEMAND"
 
-    bars_ob = [_b(0, 102, 103, 99, 100), _b(1, 100, 112, 99.5, 111)]
+    bars_ob = [_b(0, 103, 104, 101, 102), _b(1, 102, 103, 99, 100), _b(2, 100, 112, 99.5, 111)]
     bos_ev = StructureEventRecord(
-        "BOS1", "BOS", "BULLISH", bars_ob[1].timestamp, bars_ob[1].candle_close_time,
-        bars_ob[1].candle_close_time, bars_ob[1].candle_close_time, 103.0, 111.0, None, "BULLISH", "BULLISH"
+        "BOS1", "BOS", "BULLISH", bars_ob[2].timestamp, bars_ob[2].candle_close_time,
+        bars_ob[2].candle_close_time, bars_ob[2].candle_close_time, 103.0, 111.0, None, "BULLISH", "BULLISH"
     )
-    obs, _ = detect_order_blocks_at_bar(bars_ob, 1, "5m", 5.0, [bos_ev], cfg.order_block)
+    obs, _ = detect_order_blocks_at_bar(bars_ob, 2, "5m", 5.0, [bos_ev], cfg.order_block)
     assert len(obs) == 1 and obs[0].zone_type == "BULLISH_OB"
 
     # Premium / Discount
