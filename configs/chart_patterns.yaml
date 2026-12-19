@@ -1,0 +1,291 @@
+version: "1.0.0"
+source_versions:
+  features: "1.0.1"
+  candlestick_patterns: "1.0.0"
+  market_structure: "1.0.1"
+
+supported_timeframes: ["5m", "15m", "1h", "1d"]
+primary_timeframes: ["15m", "1h"]
+session_boundary_policy: "allow_multi_session_with_age_cap"
+deduplication_policy: "stable_anchor_uid"
+max_context_staleness_seconds:
+  "5m": 600
+  "15m": 1800
+  "1h": 7200
+  "1d": 172800
+
+patterns:
+  DOUBLE_TOP:
+    enabled: true
+    category: "REVERSAL"
+    direction_hypothesis: "BEARISH"
+    supported_timeframes: ["15m", "1h", "1d"]
+    min_swings: 3
+    min_duration_bars: 8
+    max_duration_bars: 120
+    peak_equality_tolerance_pct: 0.008
+    min_pattern_height_atr: 1.0
+    breakout_buffer_atr: 0.10
+    confirmation_window: 12
+    retest_window: 6
+    max_formation_age_bars: 140
+  DOUBLE_BOTTOM:
+    enabled: true
+    category: "REVERSAL"
+    direction_hypothesis: "BULLISH"
+    supported_timeframes: ["15m", "1h", "1d"]
+    min_swings: 3
+    min_duration_bars: 8
+    max_duration_bars: 120
+    peak_equality_tolerance_pct: 0.008
+    min_pattern_height_atr: 1.0
+    breakout_buffer_atr: 0.10
+    confirmation_window: 12
+    retest_window: 6
+    max_formation_age_bars: 140
+  HEAD_AND_SHOULDERS:
+    enabled: true
+    category: "REVERSAL"
+    direction_hypothesis: "BEARISH"
+    supported_timeframes: ["15m", "1h", "1d"]
+    min_swings: 5
+    min_duration_bars: 14
+    max_duration_bars: 160
+    shoulder_tolerance_pct: 0.012
+    min_head_prominence_atr: 0.5
+    min_pattern_height_atr: 1.2
+    breakout_buffer_atr: 0.10
+    confirmation_window: 15
+    retest_window: 6
+    max_formation_age_bars: 180
+  INVERSE_HEAD_AND_SHOULDERS:
+    enabled: true
+    category: "REVERSAL"
+    direction_hypothesis: "BULLISH"
+    supported_timeframes: ["15m", "1h", "1d"]
+    min_swings: 5
+    min_duration_bars: 14
+    max_duration_bars: 160
+    shoulder_tolerance_pct: 0.012
+    min_head_prominence_atr: 0.5
+    min_pattern_height_atr: 1.2
+    breakout_buffer_atr: 0.10
+    confirmation_window: 15
+    retest_window: 6
+    max_formation_age_bars: 180
+  RISING_WEDGE:
+    enabled: true
+    category: "REVERSAL"
+    direction_hypothesis: "BEARISH"
+    supported_timeframes: ["15m", "1h", "1d"]
+    min_swings: 4
+    min_duration_bars: 10
+    max_duration_bars: 100
+    min_trendline_touches: 2
+    max_residual_atr: 0.65
+    min_convergence_ratio: 0.15
+    min_pattern_height_atr: 0.8
+    breakout_buffer_atr: 0.10
+    confirmation_window: 10
+    retest_window: 5
+    max_formation_age_bars: 120
+  FALLING_WEDGE:
+    enabled: true
+    category: "REVERSAL"
+    direction_hypothesis: "BULLISH"
+    supported_timeframes: ["15m", "1h", "1d"]
+    min_swings: 4
+    min_duration_bars: 10
+    max_duration_bars: 100
+    min_trendline_touches: 2
+    max_residual_atr: 0.65
+    min_convergence_ratio: 0.15
+    min_pattern_height_atr: 0.8
+    breakout_buffer_atr: 0.10
+    confirmation_window: 10
+    retest_window: 5
+    max_formation_age_bars: 120
+  ROUNDING_TOP:
+    enabled: true
+    category: "REVERSAL"
+    direction_hypothesis: "BEARISH"
+    supported_timeframes: ["1h", "1d"]
+    min_swings: 5
+    min_duration_bars: 20
+    max_duration_bars: 140
+    min_pattern_height_atr: 1.2
+    max_curve_residual_atr: 0.80
+    breakout_buffer_atr: 0.10
+    confirmation_window: 12
+    retest_window: 6
+    max_formation_age_bars: 160
+  ROUNDING_BOTTOM:
+    enabled: true
+    category: "REVERSAL"
+    direction_hypothesis: "BULLISH"
+    supported_timeframes: ["1h", "1d"]
+    min_swings: 5
+    min_duration_bars: 20
+    max_duration_bars: 140
+    min_pattern_height_atr: 1.2
+    max_curve_residual_atr: 0.80
+    breakout_buffer_atr: 0.10
+    confirmation_window: 12
+    retest_window: 6
+    max_formation_age_bars: 160
+  BULL_FLAG:
+    enabled: true
+    category: "CONTINUATION"
+    direction_hypothesis: "BULLISH"
+    supported_timeframes: ["5m", "15m", "1h"]
+    min_swings: 2
+    min_duration_bars: 6
+    max_duration_bars: 40
+    min_impulse_atr: 2.0
+    max_retracement_ratio: 0.50
+    max_residual_atr: 0.60
+    breakout_buffer_atr: 0.10
+    confirmation_window: 8
+    retest_window: 4
+    max_formation_age_bars: 50
+  BEAR_FLAG:
+    enabled: true
+    category: "CONTINUATION"
+    direction_hypothesis: "BEARISH"
+    supported_timeframes: ["5m", "15m", "1h"]
+    min_swings: 2
+    min_duration_bars: 6
+    max_duration_bars: 40
+    min_impulse_atr: 2.0
+    max_retracement_ratio: 0.50
+    max_residual_atr: 0.60
+    breakout_buffer_atr: 0.10
+    confirmation_window: 8
+    retest_window: 4
+    max_formation_age_bars: 50
+  ASCENDING_TRIANGLE:
+    enabled: true
+    category: "CONTINUATION"
+    direction_hypothesis: "BULLISH"
+    supported_timeframes: ["15m", "1h", "1d"]
+    min_swings: 4
+    min_duration_bars: 10
+    max_duration_bars: 100
+    horizontal_tolerance_pct: 0.005
+    min_trendline_touches: 2
+    max_residual_atr: 0.65
+    min_convergence_ratio: 0.15
+    min_pattern_height_atr: 0.8
+    breakout_buffer_atr: 0.10
+    confirmation_window: 10
+    retest_window: 5
+    max_formation_age_bars: 120
+  DESCENDING_TRIANGLE:
+    enabled: true
+    category: "CONTINUATION"
+    direction_hypothesis: "BEARISH"
+    supported_timeframes: ["15m", "1h", "1d"]
+    min_swings: 4
+    min_duration_bars: 10
+    max_duration_bars: 100
+    horizontal_tolerance_pct: 0.005
+    min_trendline_touches: 2
+    max_residual_atr: 0.65
+    min_convergence_ratio: 0.15
+    min_pattern_height_atr: 0.8
+    breakout_buffer_atr: 0.10
+    confirmation_window: 10
+    retest_window: 5
+    max_formation_age_bars: 120
+  SYMMETRICAL_TRIANGLE:
+    enabled: true
+    category: "CONTINUATION"
+    direction_hypothesis: "NEUTRAL"
+    supported_timeframes: ["15m", "1h", "1d"]
+    min_swings: 4
+    min_duration_bars: 10
+    max_duration_bars: 100
+    min_trendline_touches: 2
+    max_residual_atr: 0.65
+    min_convergence_ratio: 0.15
+    min_pattern_height_atr: 0.8
+    breakout_buffer_atr: 0.10
+    confirmation_window: 10
+    retest_window: 5
+    max_formation_age_bars: 120
+  RECTANGLE:
+    enabled: true
+    category: "CONTINUATION"
+    direction_hypothesis: "NEUTRAL"
+    supported_timeframes: ["15m", "1h", "1d"]
+    min_swings: 4
+    min_duration_bars: 10
+    max_duration_bars: 100
+    horizontal_tolerance_pct: 0.006
+    min_trendline_touches: 2
+    min_pattern_height_atr: 0.8
+    breakout_buffer_atr: 0.10
+    confirmation_window: 12
+    retest_window: 5
+    max_formation_age_bars: 120
+  CUP_AND_HANDLE:
+    enabled: true
+    category: "CONTINUATION"
+    direction_hypothesis: "BULLISH"
+    supported_timeframes: ["1h", "1d"]
+    min_swings: 5
+    min_duration_bars: 20
+    max_duration_bars: 160
+    peak_equality_tolerance_pct: 0.012
+    min_pattern_height_atr: 1.5
+    max_handle_retracement_ratio: 0.45
+    max_curve_residual_atr: 0.85
+    breakout_buffer_atr: 0.10
+    confirmation_window: 12
+    retest_window: 6
+    max_formation_age_bars: 180
+  BROADENING_FORMATION:
+    enabled: true
+    category: "ADVANCED"
+    direction_hypothesis: "NEUTRAL"
+    supported_timeframes: ["15m", "1h", "1d"]
+    min_swings: 4
+    min_duration_bars: 10
+    max_duration_bars: 120
+    min_trendline_touches: 2
+    max_residual_atr: 0.75
+    min_pattern_height_atr: 1.0
+    breakout_buffer_atr: 0.10
+    confirmation_window: 10
+    retest_window: 5
+    max_formation_age_bars: 140
+  DIAMOND_TOP:
+    enabled: true
+    category: "ADVANCED"
+    direction_hypothesis: "BEARISH"
+    supported_timeframes: ["1h", "1d"]
+    min_swings: 6
+    min_duration_bars: 16
+    max_duration_bars: 140
+    min_trendline_touches: 2
+    max_residual_atr: 0.80
+    min_pattern_height_atr: 1.2
+    breakout_buffer_atr: 0.10
+    confirmation_window: 12
+    retest_window: 6
+    max_formation_age_bars: 160
+  DIAMOND_BOTTOM:
+    enabled: true
+    category: "ADVANCED"
+    direction_hypothesis: "BULLISH"
+    supported_timeframes: ["1h", "1d"]
+    min_swings: 6
+    min_duration_bars: 16
+    max_duration_bars: 140
+    min_trendline_touches: 2
+    max_residual_atr: 0.80
+    min_pattern_height_atr: 1.2
+    breakout_buffer_atr: 0.10
+    confirmation_window: 12
+    retest_window: 6
+    max_formation_age_bars: 160

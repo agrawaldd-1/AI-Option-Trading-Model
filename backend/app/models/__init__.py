@@ -1,5 +1,14 @@
 """SQLAlchemy ORM models package."""
 
+from app.models.chart_patterns import (
+    ChartPatternAnchor,
+    ChartPatternBoundary,
+    ChartPatternDefinitionModel,
+    ChartPatternDetectionJob,
+    ChartPatternLifecycleEvent,
+    ChartPatternQualityReport,
+    DetectedChartPattern,
+)
 from app.models.data_quality_report import DataQualityReport
 from app.models.features import (
     FeatureCheckpoint,
@@ -72,4 +81,11 @@ __all__ = [
     "DetectedSetup",
     "SetupLifecycleEvent",
     "SetupDetectionJob",
+    "ChartPatternDefinitionModel",
+    "DetectedChartPattern",
+    "ChartPatternAnchor",
+    "ChartPatternBoundary",
+    "ChartPatternLifecycleEvent",
+    "ChartPatternDetectionJob",
+    "ChartPatternQualityReport",
 ]

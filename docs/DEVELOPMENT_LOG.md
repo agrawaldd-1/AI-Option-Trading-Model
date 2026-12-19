@@ -120,3 +120,14 @@
   - `15m`: `29,947` candles -> `6,485` swings, `32,466` events, `9,412` zones, `102,426` setups (`178.89s`, `1,055.54 MB`; `0` pending at session close).
   - `5m`: `89,775` candles -> `22,558` swings, `97,406` events, `28,697` zones, `272,468` setups (`523.82s`, `2,649.89 MB`; `0` pending at session close).
 - Verified `pytest -v` (`64 passed`), `vitest --run` (`4 test files, 5 tests passed`), and `vite build` (`3.53s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS live integration remains deferred, and Phase 7 has not started.
+
+## Phase 7 — Chart Pattern Recognition Engine (Offline, `v1.0.0`)
+- Implemented 18 deterministic, causal chart pattern detectors (8 reversals, 7 continuation, 3 advanced) in `backend/app/services/chart_patterns/` consuming Phase 6 `v1.0.1` confirmed swings, Phase 4 `v1.0.1` indicators, and Phase 5 `v1.0.0` patterns, configured via `configs/chart_patterns.yaml` (`v1.0.0`).
+- Generated and applied Alembic migration `1bad266e80a5` for all 7 Phase 7 PostgreSQL tables.
+- Executed NIFTY 50 (`NSE:NIFTY50-INDEX`) historical replay across all 4 timeframes (`quality_audit_status="PASSED"`, `prefix_parity_passed=True`, `0` duplicates, `0` timestamp violations):
+  - `1d`: `1,452` candles -> `548` patterns (`CONFIRMED` 318, `EXPIRED` 72, `INVALIDATED` 158; `4.09s`, `236.45 MB`).
+  - `1h`: `8,380` candles -> `1,183` patterns across all 18 pattern types (`CONFIRMED` 725, `EXPIRED` 123, `INVALIDATED` 335; `22.58s`, `246.17 MB`).
+  - `15m`: `29,947` candles -> `14,933` patterns (`CONFIRMED` 9,640, `EXPIRED` 1,515, `INVALIDATED` 3,777, `PENDING_CONFIRMATION` 1; `67.88s`, `794.29 MB`).
+  - `5m`: `89,775` candles -> `3,292` Flag patterns (`CONFIRMED` 1,811, `EXPIRED` 45, `INVALIDATED` 1,436; `45.12s`, `1,730.11 MB`).
+- Added `/api/v1/chart-patterns/*` and frontend `/chart-patterns` (`ChartPatterns.jsx`).
+- Verified `pytest -v` (`73 passed`), `vitest --run` (`5 test files, 6 tests passed`), and `vite build` (`4.40s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS live integration remains deferred, and Phase 8 has not started.

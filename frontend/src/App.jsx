@@ -1,5 +1,6 @@
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import MainLayout from "./layouts/MainLayout";
+import ChartPatterns from "./pages/ChartPatterns";
 import Dashboard from "./pages/Dashboard";
 import MarketData from "./pages/MarketData";
 import MarketStructure from "./pages/MarketStructure";
@@ -16,6 +17,7 @@ export default function App() {
           <Route path="/technical-analysis" element={<TechnicalAnalysis />} />
           <Route path="/patterns" element={<PatternAnalysis />} />
           <Route path="/structure" element={<MarketStructure />} />
+          <Route path="/chart-patterns" element={<ChartPatterns />} />
         </Routes>
       </MainLayout>
     </BrowserRouter>

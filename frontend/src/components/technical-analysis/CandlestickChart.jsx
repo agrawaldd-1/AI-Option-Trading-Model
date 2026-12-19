@@ -11,6 +11,7 @@ export default function CandlestickChart({
   selectedSetupId = null,
   overlays = {},
   priceLevels = null,
+  chartPattern = null,
 }) {
   if (!series.length) {
     const tsIndex = new Map(
@@ -229,6 +230,36 @@ export default function CandlestickChart({
               />
             );
           })}
+
+        {chartPattern?.reference_boundary != null && (
+          <line
+            x1={padX}
+            y1={yScale(Number(chartPattern.reference_boundary))}
+            x2={width - padX}
+            y2={yScale(Number(chartPattern.reference_boundary))}
+            stroke="#38bdf8"
+            strokeDasharray="4 4"
+            strokeWidth="1.2"
+          />
+        )}
+        {chartPattern?.invalidation_level != null && (
+          <line
+            x1={padX}
+            y1={yScale(Number(chartPattern.invalidation_level))}
+            x2={width - padX}
+            y2={yScale(Number(chartPattern.invalidation_level))}
+            stroke="#fb7185"
+            strokeDasharray="4 4"
+            strokeWidth="1.2"
+          />
+        )}
+        {chartPattern?.anchors?.map((a, idx) => {
+          const i = tsIndex.get(new Date(a.pivot_timestamp).getTime());
+          if (i === undefined) return null;
+          const x = padX + i * stepX + stepX / 2;
+          const y = yScale(Number(a.price));
+          return <circle key={`cp-anc-${idx}`} cx={x} cy={y} r="4" fill="#fbbf24" stroke="#0f172a" strokeWidth="1" />;
+        })}
 
         {patterns.map((pat) => {
           const idx = tsIndex.get(new Date(pat.pattern_end_timestamp).getTime());
