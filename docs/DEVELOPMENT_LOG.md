@@ -110,3 +110,13 @@
   - `5m`: `89,775` candles -> `22,558` swings, `97,406` events, `28,697` zones, `387,032` setups (`608.44s`, `2,380.14 MB`; includes `179,550` `UNAVAILABLE` VWAP detections due to zero spot volume).
 - Added `/api/v1/structure/*`, `/api/v1/setups/*`, and frontend `/structure` (`MarketStructure.jsx`) with overlay toggles and chart alignment.
 - Verified `pytest -v` (`57 passed`), `vitest --run` (`4 test files, 5 tests passed`), and `vite build` (`4.22s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS live integration remains deferred, and Phase 7 has not started.
+
+## Phase 6.1 — Market Structure & Intraday Setup Correctness (`v1.0.1`)
+- Bumped `configs/market_structure.yaml` and `configs/intraday_setups.yaml` to `version: "1.0.1"` with startup `REQUIRED_SETUP_PARAMS` validation, preserving `v1.0.0` records in PostgreSQL.
+- Enforced exact consecutive candle intervals in `swings.py`, subsequent `TOUCHED` zone events & point-in-time `touch_count` reconstruction in `zone_lifecycle.py` / `repositories/phase6.py` / `structure.py`, `required_data` enforcement across all 15 setups, episode deduplication (`OPENING_RANGE_BREAKOUT`, `GAP_FILL`, `BREAKOUT_RETEST`, `FALSE_BREAKOUT`), `BREAKOUT_RETEST` lookback/session/invalidation checks, explicit `15:30 IST` session-close `EXPIRED` events, content-sensitive `dataset_version` hashing, full-dataset multi-cutoff prefix-parity audit, and atomic rollback on quality audit failure.
+- Recomputed NIFTY 50 (`NSE:NIFTY50-INDEX`) `v1.0.1` across all 4 timeframes (`quality_audit_status="PASSED"`, `prefix_parity_passed=True`, `0` duplicates, `0` timestamp violations):
+  - `1d`: `1,452` candles -> `377` swings, `983` events, `557` zones, `0` setups (`3.90s`, `254.64 MB`).
+  - `1h`: `8,380` candles -> `780` swings, `7,871` events, `2,526` zones, `2,282` setups (`20.19s`, `378.52 MB`).
+  - `15m`: `29,947` candles -> `6,485` swings, `32,466` events, `9,412` zones, `102,426` setups (`178.89s`, `1,055.54 MB`; `0` pending at session close).
+  - `5m`: `89,775` candles -> `22,558` swings, `97,406` events, `28,697` zones, `272,468` setups (`523.82s`, `2,649.89 MB`; `0` pending at session close).
+- Verified `pytest -v` (`64 passed`), `vitest --run` (`4 test files, 5 tests passed`), and `vite build` (`3.53s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS live integration remains deferred, and Phase 7 has not started.
