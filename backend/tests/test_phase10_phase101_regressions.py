@@ -87,7 +87,7 @@ def test_missing_or_uncertain_htf_context_blocks_directional_signal() -> None:
     assert ledger[0].decision == "NO_TRADE"
     assert "MISSING_DAILY_CONTEXT" in ledger[0].rejection_reasons
     assert "MISSING_1H_CONTEXT" in ledger[0].rejection_reasons
-    assert "MISSING_5M_FEATURES" in ledger[0].rejection_reasons
+    assert "MISSING_5M_CONTEXT" in ledger[0].rejection_reasons
 
 
 def test_same_strategy_opposing_setups_resolve_to_no_trade() -> None:

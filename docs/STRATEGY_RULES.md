@@ -28,3 +28,11 @@ All 9 strategies are defined in `configs/strategies.yaml` and registered in `STR
 - **Countertrend Strategies:** `FALSE_BREAKOUT_REVERSAL`, `GAP_FADE_OR_CONTINUATION`, and `CPR_PIVOT_REACTION` allow `NEUTRAL` or opposing HTF when `allow_countertrend_neutral_htf: true`, but still reject `UNCERTAIN` HTF.
 - **Intra-Strategy Conflict Resolution:** `BULLISH` and `BEARISH` setups are evaluated separately inside each strategy before global conflict resolution; simultaneous opposing candidates resolve to `NO_TRADE`.
 - **Deterministic Priority:** `1=OPENING_RANGE_BREAKOUT`, `2=PDH_PDL_BREAKOUT`, `3=BREAKOUT_RETEST`, `4=TREND_PULLBACK`, `5=CHART_PATTERN_BREAKOUT`, `6=RANGE_BREAKOUT`, `7=FALSE_BREAKOUT_REVERSAL`, `8=GAP_FADE_OR_CONTINUATION`, `9=CPR_PIVOT_REACTION`.
+
+
+## Phase 10.2 Freshness & Derivatives Rules (`v1.0.2`)
+- `max_daily_feature_age_trading_days`: `3`
+- `max_1h_feature_age_minutes`: `90` (with morning allowance for previous session close before `10:20 IST`)
+- `max_5m_feature_age_minutes`: `10`
+- `max_market_context_age_minutes`: `15`
+- `max_eod_derivatives_lag_trading_sessions`: `2` (unexpired contracts only, requiring valid `pcr_oi` and `atm_iv`)

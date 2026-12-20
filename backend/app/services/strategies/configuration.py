@@ -39,6 +39,10 @@ class StrategyQualityGatesConfig(BaseModel):
     require_5m_features: bool = True
     require_fresh_market_context: bool = True
     max_market_context_age_minutes: int = Field(default=15, ge=1, le=120)
+    max_daily_feature_age_trading_days: int = Field(default=3, ge=1, le=10)
+    max_1h_feature_age_minutes: int = Field(default=90, ge=15, le=480)
+    max_5m_feature_age_minutes: int = Field(default=10, ge=5, le=60)
+    max_eod_derivatives_lag_trading_sessions: int = Field(default=2, ge=0, le=10)
     block_on_extreme_volatility: bool = True
     block_on_critical_event_risk: bool = True
     allow_htf_neutral_for_countertrend: bool = True
@@ -74,7 +78,7 @@ KNOWN_STRATEGIES = frozenset({
 
 class StrategiesConfig(BaseModel):
     model_config = {"extra": "forbid"}
-    version: str = "1.0.1"
+    version: str = "1.0.2"
     underlying: str = "NIFTY"
     source_versions: StrategySourceVersionsConfig = Field(default_factory=StrategySourceVersionsConfig)
     primary_timeframe: str = "5m"

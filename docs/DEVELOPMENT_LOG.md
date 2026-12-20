@@ -214,3 +214,17 @@
   - `LIVE_EXECUTION_REQUIRED`: disabled/unavailable while FYERS is deferred.
   - Storage delta (both profiles + `179,550` ledger rows): `115.61 MB`, `1,252.28 MB` traced peak memory.
 - Verified `pytest -v` (`119 passed` in `43.50s`), `vitest --run` (`8 test files, 9 tests passed`), and `vite build` (`6.45s`).
+
+
+## Phase 10.2 — Higher-Timeframe Feature Selection, Provenance & Audit Enforcement (`v1.0.2`)
+- Bumped strategy version to `1.0.2` in `configs/strategies.yaml` (preserving `1.0.0` and `1.0.1` outputs in PostgreSQL) and updated API/frontend defaults to `1.0.2`.
+- Fixed 1H feature loading in `historical_replay.py` to include both `agg_5m_to_1h` (`7,182`) and `agg_5m_to_1h_session_end` (`1,198`), covering all `8,380` 1H candles (`100%`).
+- Strengthened `data_quality_filters.py` to reject future-available, `INVALID`, stale (calendar-aware `1d`/`1h`/`5m` and derivatives lag), and incomplete mandatory inputs, plus unrecognized/disabled research profiles.
+- Fixed lagged EOD derivatives selection (`DERIVATIVES_ENRICHED_RESEARCH`) to filter expired contracts against decision date, select nearest unexpired expiry deterministically, and require valid `pcr_oi` and `atm_iv`.
+- Fixed cross-strategy overlapping opportunity deduplication (`consumed_episode_keys` merged across same-direction strategies in `conflict_resolution.py` and consumed together in `engine.py`).
+- Fixed missing-final-candle session-close expiration (`lifecycle.py` & `api/v1/strategies.py`) to expire at the exact `15:30 IST` cutoff on the signal's session date.
+- Made `audit_strategy_quality` enforceable (detects duplicate ledger timestamps, missing `source_episode_key`, signal-ledger mismatches, duplicate grouped opportunities, and session-close violations; rolls back and marks job `FAILED` if audit fails).
+- Recomputed NIFTY `v1.0.2` (`quality_audit_status="PASSED"`, `0` violations/duplicates/mismatches, `decision_reconciliation_passed=true`, `pg_delta_mb=150.77 MB`):
+  - `SPOT_RESEARCH_BASELINE` (`job_id=7`): `89,775` bars → `15,097` signals (`BUY_CE=7,941`, `BUY_PE=7,156`, `NO_TRADE=74,678`), `23,070` unique source episodes consumed, `166,658` duplicate episode suppressions (`106.33s`, `1,874.69 MB` peak RSS).
+  - `DERIVATIVES_ENRICHED_RESEARCH` (`job_id=8`): `89,775` bars → `8,916` signals (`BUY_CE=4,603`, `BUY_PE=4,313`, `NO_TRADE=80,859`), `13,359` unique source episodes consumed, `98,617` duplicate episode suppressions (`77.82s`, `1,874.69 MB` peak RSS).
+- Verified `pytest -v` (`124 passed` in `39.91s`), `vitest --run` (`8 test files, 9 tests passed`), and `vite build` (`6.74s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS deferred, and Phase 11 has not started.

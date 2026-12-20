@@ -6,7 +6,7 @@ from bisect import bisect_right
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -28,7 +28,7 @@ from app.models.strategies import (
     StrategySignal,
     StrategySignalLifecycleEvent,
 )
-from app.services.patterns.geometry import CandleBar
+from app.services.patterns.geometry import IST, CandleBar
 from app.services.patterns.validation import is_valid_candle_bar
 from app.services.strategies.configuration import StrategiesConfig, load_strategies_config
 from app.services.strategies.engine import scan_strategy_signals
@@ -162,12 +162,18 @@ def run_strategy_historical_replay(
             .where(MarketFeature.instrument_id == inst.id, MarketFeature.timeframe == cfg.daily_trend_timeframe, MarketFeature.feature_version == cfg.source_versions.features)
             .order_by(MarketFeature.id.desc()).limit(1),
         )
-        feat_1h_ds = _latest_ds(
-            db,
-            select(MarketFeature.source_dataset_version)
-            .where(MarketFeature.instrument_id == inst.id, MarketFeature.timeframe == cfg.htf_bias_timeframe, MarketFeature.feature_version == cfg.source_versions.features)
-            .order_by(MarketFeature.id.desc()).limit(1),
+        feat_1h_sources = list(
+            db.execute(
+                select(MarketFeature.source_dataset_version, func.count(MarketFeature.id))
+                .where(
+                    MarketFeature.instrument_id == inst.id,
+                    MarketFeature.timeframe == cfg.htf_bias_timeframe,
+                    MarketFeature.feature_version == cfg.source_versions.features,
+                )
+                .group_by(MarketFeature.source_dataset_version)
+            ).all()
         )
+        feat_1h_counts = {str(r[0]): int(r[1]) for r in feat_1h_sources}
         feat_5m_ds = _latest_ds(
             db,
             select(MarketFeature.source_dataset_version)
@@ -227,7 +233,7 @@ def run_strategy_historical_replay(
 
         source_identities = {
             "features_1d": feat_1d_ds,
-            "features_1h": feat_1h_ds,
+            "features_1h": feat_1h_counts,
             "features_5m": feat_5m_ds,
             "structure_1d": struct_1d_ds,
             "structure_1h": struct_1h_ds,
@@ -247,7 +253,13 @@ def run_strategy_historical_replay(
 
         def _load_feat_lk(tf: str, ds: str | None):
             stmt = (
-                select(MarketFeature.available_at, MarketFeature.features_json)
+                select(
+                    MarketFeature.available_at,
+                    MarketFeature.timestamp,
+                    MarketFeature.quality_status,
+                    MarketFeature.source_dataset_version,
+                    MarketFeature.features_json,
+                )
                 .where(
                     MarketFeature.instrument_id == inst.id,
                     MarketFeature.timeframe == tf,
@@ -259,7 +271,16 @@ def run_strategy_historical_replay(
                 stmt = stmt.where(MarketFeature.source_dataset_version == ds)
             rows = list(db.execute(stmt).all())
             av = [r[0] for r in rows]
-            vals = [r[1] for r in rows]
+            vals = [
+                {
+                    "_available_at": r[0],
+                    "_timestamp": r[1],
+                    "_quality_status": r[2],
+                    "_source_dataset_version": r[3],
+                    **(r[4] or {}),
+                }
+                for r in rows
+            ]
 
             def _fn(ts: datetime) -> dict[str, Any] | None:
                 idx = bisect_right(av, ts) - 1
@@ -289,11 +310,12 @@ def run_strategy_historical_replay(
 
             return _fn
 
-        # Load Phase 6.1 15M confirmed setups (strictly causal by confirmed_at <= ts)
+        # Load Phase 6.1 15M confirmed setups (strictly causal by available_at/confirmed_at <= ts, VALID only)
+        avail_col = func.coalesce(DetectedSetup.available_at, DetectedSetup.confirmed_at)
         st_stmt = (
             select(
                 DetectedSetup.id,
-                DetectedSetup.confirmed_at,
+                avail_col,
                 DetectedSetup.setup_name,
                 DetectedSetup.direction,
                 DetectedSetup.data_quality,
@@ -306,8 +328,9 @@ def run_strategy_historical_replay(
                 DetectedSetup.timeframe == cfg.setup_timeframe,
                 DetectedSetup.setup_version == cfg.source_versions.intraday_setups,
                 DetectedSetup.confirmed_at.is_not(None),
+                DetectedSetup.data_quality == "VALID",
             )
-            .order_by(DetectedSetup.confirmed_at.asc())
+            .order_by(avail_col.asc())
         )
         if setup_15m_ds is not None:
             st_stmt = st_stmt.where(DetectedSetup.dataset_version == setup_15m_ds)
@@ -444,7 +467,10 @@ def run_strategy_historical_replay(
         if research_profile == "DERIVATIVES_ENRICHED_RESEARCH":
             oca_stmt = (
                 select(
+                    OptionChainAnalysis.id,
                     OptionChainAnalysis.available_at,
+                    OptionChainAnalysis.trading_date,
+                    OptionChainAnalysis.expiry,
                     OptionChainAnalysis.pcr_oi,
                     OptionChainAnalysis.max_pain_strike,
                     OptionChainAnalysis.atm_iv,
@@ -453,26 +479,42 @@ def run_strategy_historical_replay(
                     OptionChainAnalysis.underlying == underlying,
                     OptionChainAnalysis.configuration_version == cfg.source_versions.options_analysis,
                 )
-                .order_by(OptionChainAnalysis.available_at.asc())
+                .order_by(OptionChainAnalysis.available_at.asc(), OptionChainAnalysis.expiry.asc())
             )
             if opt_eod_ds is not None:
                 oca_stmt = oca_stmt.where(OptionChainAnalysis.dataset_version == opt_eod_ds)
             oca_rows = list(db.execute(oca_stmt).all())
-            oca_avail = [r[0] for r in oca_rows]
+            oca_avail = [r[1] for r in oca_rows]
             oca_objs = [
                 {
-                    "available_at": r[0],
-                    "pcr_oi": r[1],
-                    "max_pain_strike": r[2],
-                    "atm_iv": r[3],
+                    "snapshot_id": r[0],
+                    "available_at": r[1],
+                    "trading_date": r[2],
+                    "expiry": r[3],
+                    "pcr_oi": r[4],
+                    "max_pain_strike": r[5],
+                    "atm_iv": r[6],
                     "data_quality": "LAGGED_EOD",
                 }
                 for r in oca_rows
             ]
 
             def _deriv_lk(ts: datetime) -> dict[str, Any] | None:
-                idx = bisect_right(oca_avail, ts) - 1
-                return oca_objs[idx] if idx >= 0 else None
+                end_i = bisect_right(oca_avail, ts)
+                if end_i <= 0:
+                    return None
+                latest_avail = oca_avail[end_i - 1]
+                ts_date = ts.astimezone(IST).date()
+                # Collect all expiries at the latest available_at, pick nearest unexpired expiry
+                j = end_i - 1
+                candidates_at_avail = []
+                while j >= 0 and oca_avail[j] == latest_avail:
+                    if oca_objs[j]["expiry"] >= ts_date:
+                        candidates_at_avail.append(oca_objs[j])
+                    j -= 1
+                if candidates_at_avail:
+                    return min(candidates_at_avail, key=lambda c: (c["expiry"], c["snapshot_id"]))
+                return oca_objs[end_i - 1]
 
             deriv_fn = _deriv_lk
 
@@ -481,7 +523,7 @@ def run_strategy_historical_replay(
             bars_5m=bars_5m,
             config=cfg,
             daily_features_fn=_load_feat_lk(cfg.daily_trend_timeframe, feat_1d_ds),
-            htf_features_fn=_load_feat_lk(cfg.htf_bias_timeframe, feat_1h_ds),
+            htf_features_fn=_load_feat_lk(cfg.htf_bias_timeframe, None),
             features_5m_fn=_load_feat_lk(cfg.primary_timeframe, feat_5m_ds),
             daily_structure_fn=_load_struct_lk(cfg.daily_trend_timeframe, struct_1d_ds),
             htf_structure_fn=_load_struct_lk(cfg.htf_bias_timeframe, struct_1h_ds),
@@ -604,6 +646,11 @@ def run_strategy_historical_replay(
             strict_intraday_expiry_ist=cfg.session_policy.strict_intraday_expiry_ist,
             source_dataset_identities=source_identities,
         )
+        if audit["quality_audit_status"] != "PASSED":
+            raise RuntimeError(f"Strategy quality audit FAILED: {audit}")
+        if _is_cancelled():
+            raise StrategyReplayCancelled("Cancelled before final commit.")
+
         db.add(
             StrategyQualityReport(
                 job_id=job.id,

@@ -1,4 +1,4 @@
-version: "1.0.1"
+version: "1.0.2"
 underlying: "NIFTY"
 source_versions:
   features: "1.0.1"
@@ -42,6 +42,10 @@ quality_gates:
   require_5m_features: true
   require_fresh_market_context: true
   max_market_context_age_minutes: 15
+  max_daily_feature_age_trading_days: 3
+  max_1h_feature_age_minutes: 90
+  max_5m_feature_age_minutes: 10
+  max_eod_derivatives_lag_trading_sessions: 2
   block_on_extreme_volatility: true
   block_on_critical_event_risk: true
   allow_htf_neutral_for_countertrend: true

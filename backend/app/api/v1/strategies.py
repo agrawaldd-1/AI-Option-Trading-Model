@@ -16,6 +16,7 @@ from app.models.strategies import (
 )
 from app.services.strategies.configuration import load_strategies_config
 from app.services.strategies.historical_replay import run_strategy_historical_replay
+from app.services.strategies.lifecycle import session_cutoff_utc_for
 from app.services.strategies.registry import STRATEGY_REGISTRY
 
 router = APIRouter(prefix="/strategies", tags=["Rule-Based Strategy Engine"])
@@ -38,11 +39,16 @@ def _bg_strategy_replay(req: StrategyComputeRequest) -> None:
 
 def _serialize_signal(s: StrategySignal, as_of_timestamp: datetime | None = None) -> dict[str, Any]:
     eff_status = s.lifecycle_status
+    eff_expired_at = s.expired_at
     if as_of_timestamp is not None:
+        session_cutoff = session_cutoff_utc_for(s.available_at, "15:30")
         if s.invalidated_at is not None and s.invalidated_at <= as_of_timestamp:
             eff_status = "INVALIDATED"
         elif s.expired_at is not None and s.expired_at <= as_of_timestamp:
             eff_status = "EXPIRED"
+        elif as_of_timestamp >= session_cutoff:
+            eff_status = "EXPIRED"
+            eff_expired_at = session_cutoff
         else:
             eff_status = "ACTIVE"
     return {
@@ -56,7 +62,7 @@ def _serialize_signal(s: StrategySignal, as_of_timestamp: datetime | None = None
         "lifecycle_status": eff_status,
         "signal_timestamp": s.signal_timestamp.isoformat(),
         "available_at": s.available_at.isoformat(),
-        "expired_at": s.expired_at.isoformat() if (as_of_timestamp is None or eff_status == "EXPIRED") and s.expired_at else None,
+        "expired_at": eff_expired_at.isoformat() if (as_of_timestamp is None or eff_status == "EXPIRED") and eff_expired_at else None,
         "invalidated_at": s.invalidated_at.isoformat() if (as_of_timestamp is None or eff_status == "INVALIDATED") and s.invalidated_at else None,
         "source_episode_key": s.source_episode_key,
         "invalidation_level": s.invalidation_level,
@@ -97,7 +103,7 @@ def get_strategy_definitions() -> dict[str, Any]:
 @router.get("/active")
 def get_active_signals(
     underlying: str = "NIFTY",
-    strategy_version: str = "1.0.1",
+    strategy_version: str = "1.0.2",
     research_profile: str | None = None,
     dataset_version: str | None = None,
     as_of_timestamp: datetime | None = None,
@@ -129,7 +135,7 @@ def get_signal_history(
     underlying: str = "NIFTY",
     strategy_name: str | None = None,
     decision: str | None = None,
-    strategy_version: str = "1.0.1",
+    strategy_version: str = "1.0.2",
     research_profile: str | None = None,
     dataset_version: str | None = None,
     as_of_timestamp: datetime | None = None,
@@ -164,7 +170,7 @@ def get_signal_history(
 @router.get("/summary")
 def get_strategy_summary(
     underlying: str = "NIFTY",
-    strategy_version: str = "1.0.1",
+    strategy_version: str = "1.0.2",
     research_profile: str | None = None,
     dataset_version: str | None = None,
     as_of_timestamp: datetime | None = None,

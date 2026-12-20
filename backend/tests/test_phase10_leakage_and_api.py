@@ -126,7 +126,7 @@ def test_strategy_api_point_in_time_and_safety_flags() -> None:
             conflicting_evidence_json=[],
             rejection_reasons_json=[],
             metadata_json={"test": True},
-            strategy_version="1.0.1",
+            strategy_version="1.0.2",
             configuration_hash="test_hash",
             dataset_version="v1",
             confidence_probability=None,

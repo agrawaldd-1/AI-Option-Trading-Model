@@ -60,3 +60,11 @@ For every completed `5m` NIFTY bar (`as_of = bar.candle_close_time`):
 - **Full Decision Ledger (`v1.0.1`):**
   - `SPOT_RESEARCH_BASELINE`: `89,775` bars (`8,899 BUY_CE`, `7,998 BUY_PE`, `72,878 NO_TRADE`, `95,358` duplicate episode suppressions).
   - `DERIVATIVES_ENRICHED_RESEARCH`: `89,775` bars (`5,171 BUY_CE`, `4,821 BUY_PE`, `79,783 NO_TRADE`, `57,908` duplicate episode suppressions).
+
+
+## Phase 10.2 Updates (`v1.0.2`)
+- **Complete 1H Feature Coverage:** `historical_replay.py` loads both `agg_5m_to_1h` (`7,182`) and `agg_5m_to_1h_session_end` (`1,198`) records (`8,380` total 1H candles).
+- **Strict Provenance & Freshness:** `data_quality_filters.py` rejects future-available, `INVALID`, stale, and incomplete features/market-context/derivatives, as well as unrecognized or disabled research profiles.
+- **Cross-Strategy Episode Grouping:** `consumed_episode_keys` preserves and consumes all overlapping source episodes together.
+- **Exact Session-Close Expiry:** Missing-final-candle expiration uses `session_cutoff_utc_for(sig.available_at, strict_intraday_expiry_ist)` (`15:30 IST` on the signal's session date), and `_serialize_signal` enforces the same cutoff for historical `as_of_timestamp` queries.
+- **Enforceable Quality Audit:** Replay rolls back and marks the job `FAILED` if `quality_audit_status != "PASSED"`.

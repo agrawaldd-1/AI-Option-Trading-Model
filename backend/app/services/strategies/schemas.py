@@ -10,7 +10,7 @@ class StrategyDefinition:
     strategy_name: str
     category: str
     description: str
-    version: str = "1.0.1"
+    version: str = "1.0.2"
 
 
 @dataclass
@@ -21,6 +21,7 @@ class StrategyCandidate:
     source_setup_type: str | None = None
     source_pattern_type: str | None = None
     source_episode_key: str = ""
+    consumed_episode_keys: list[str] = field(default_factory=list)
     source_setup_ids: list[int] = field(default_factory=list)
     source_pattern_uids: list[str] = field(default_factory=list)
     source_timeframe: str | None = None
@@ -50,13 +51,14 @@ class ResearchSignalRecord:
     volatility_regime: str = "UNCERTAIN"
     research_profile: str = "SPOT_RESEARCH_BASELINE"
     source_episode_key: str | None = None
+    consumed_episode_keys: list[str] = field(default_factory=list)
     invalidation_level: float | None = None
     source_dataset_identities: dict[str, Any] = field(default_factory=dict)
     supporting_evidence: list[str] = field(default_factory=list)
     conflicting_evidence: list[str] = field(default_factory=list)
     rejection_reasons: list[str] = field(default_factory=list)
     metadata_json: dict[str, Any] = field(default_factory=dict)
-    strategy_version: str = "1.0.1"
+    strategy_version: str = "1.0.2"
     configuration_hash: str = ""
     dataset_version: str = "v1"
     confidence_probability: None = None

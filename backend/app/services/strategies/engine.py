@@ -145,6 +145,7 @@ def scan_strategy_signals(
             market_context=m_ctx,
             gates=config.quality_gates,
             research_profile=research_profile,
+            research_profiles=config.research_profiles,
             as_of=as_of,
             derivatives_context=deriv_ctx,
         )
@@ -205,7 +206,8 @@ def scan_strategy_signals(
             if not isinstance(cands, list):
                 cands = [cands]
             for cand in cands:
-                if cand.source_episode_key and cand.source_episode_key in consumed_episodes:
+                cand_keys = cand.consumed_episode_keys or ([cand.source_episode_key] if cand.source_episode_key else [])
+                if any(k in consumed_episodes for k in cand_keys):
                     rejection_notes.append(f"{s_name}:DUPLICATE_SOURCE_EPISODE_SUPPRESSED:{cand.source_episode_key}")
                     continue
                 if rule_obj.require_5m_confirmation:
@@ -262,8 +264,9 @@ def scan_strategy_signals(
             )
             continue
 
-        if winner.source_episode_key:
-            consumed_episodes.add(winner.source_episode_key)
+        for k in (winner.consumed_episode_keys or ([winner.source_episode_key] if winner.source_episode_key else [])):
+            if k:
+                consumed_episodes.add(k)
 
         uid = hashlib.sha256(
             f"{config.underlying}:{research_profile}:{config.primary_timeframe}:{winner.strategy_name}:{decision}:{as_of.isoformat()}:{cfg_hash}".encode()
@@ -296,6 +299,7 @@ def scan_strategy_signals(
             volatility_regime=vol_regime,
             research_profile=research_profile,
             source_episode_key=winner.source_episode_key or None,
+            consumed_episode_keys=winner.consumed_episode_keys,
             invalidation_level=winner.invalidation_level,
             source_dataset_identities=source_dataset_identities or {},
             supporting_evidence=winner.supporting_evidence,

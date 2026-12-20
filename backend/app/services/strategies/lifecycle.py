@@ -1,4 +1,4 @@
-from datetime import time
+from datetime import datetime, time, timezone
 
 from app.services.patterns.geometry import IST, CandleBar
 from app.services.strategies.schemas import ResearchSignalRecord
@@ -9,6 +9,12 @@ def parse_ist_cutoff(expiry_str: str) -> time:
     return time(int(hh), int(mm))
 
 
+def session_cutoff_utc_for(ts: datetime, strict_intraday_expiry_ist: str = "15:30") -> datetime:
+    cutoff = parse_ist_cutoff(strict_intraday_expiry_ist)
+    d_ist = ts.astimezone(IST).date()
+    return datetime.combine(d_ist, cutoff, tzinfo=IST).astimezone(timezone.utc)
+
+
 def update_signal_lifecycle(
     sig: ResearchSignalRecord,
     bar: CandleBar,
@@ -17,10 +23,10 @@ def update_signal_lifecycle(
 ) -> dict | None:
     """
     Update active signal lifecycle:
-    1. Expire across session boundaries (even if the final session candle is missing).
-    2. Expire at or after configured strict_intraday_expiry_ist.
-    3. Structurally invalidate if original entry invalidation_level is breached on completed bar.
-    4. Expire after configured ttl_bars.
+    1. Expire at the exact configured session cutoff on the signal's own session date
+       even if the final session candle is missing.
+    2. Structurally invalidate if original entry invalidation_level is breached on completed bar.
+    3. Expire after configured ttl_bars.
     """
     if sig.lifecycle_status not in ("GENERATED", "ACTIVE"):
         return None
@@ -32,13 +38,18 @@ def update_signal_lifecycle(
     sig_date_ist = sig.available_at.astimezone(IST).date()
 
     if close_ist.date() != sig_date_ist or close_ist.time() >= expiry_cutoff:
+        cutoff_utc = session_cutoff_utc_for(sig.available_at, strict_intraday_expiry_ist)
         sig.lifecycle_status = "EXPIRED"
-        sig.expired_at = bar.candle_close_time
-        reason = "session_boundary_crossed_missing_final_candle" if close_ist.date() != sig_date_ist else f"session_close_{strict_intraday_expiry_ist.replace(':', '')}_ist"
+        sig.expired_at = cutoff_utc if close_ist.date() != sig_date_ist else bar.candle_close_time
+        reason = (
+            "session_boundary_crossed_missing_final_candle"
+            if close_ist.date() != sig_date_ist
+            else f"session_close_{strict_intraday_expiry_ist.replace(':', '')}_ist"
+        )
         return {
             "signal_uid": sig.signal_uid,
             "event_type": "EXPIRED",
-            "event_timestamp": bar.candle_close_time,
+            "event_timestamp": sig.expired_at,
             "previous_status": "ACTIVE",
             "new_status": "EXPIRED",
             "reason": reason,
