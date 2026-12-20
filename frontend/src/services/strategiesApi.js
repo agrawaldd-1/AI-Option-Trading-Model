@@ -6,12 +6,12 @@ export async function fetchStrategyDefinitions() {
 }
 
 export async function fetchStrategyHistory(params = {}) {
-  const res = await apiClient.get("/strategies/history", { params: { underlying: "NIFTY", strategy_version: "1.0.0", ...params } });
+  const res = await apiClient.get("/strategies/history", { params: { underlying: "NIFTY", strategy_version: "1.0.1", ...params } });
   return res.data;
 }
 
 export async function fetchStrategySummary(params = {}) {
-  const res = await apiClient.get("/strategies/summary", { params: { underlying: "NIFTY", strategy_version: "1.0.0", ...params } });
+  const res = await apiClient.get("/strategies/summary", { params: { underlying: "NIFTY", strategy_version: "1.0.1", ...params } });
   return res.data;
 }
 

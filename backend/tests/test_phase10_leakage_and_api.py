@@ -60,7 +60,7 @@ def test_prefix_parity_and_future_mutation_invariance() -> None:
         htf_features_fn=lambda _: {"ema_ribbon_alignment": "BULLISH", "supertrend_direction": 1},
         features_5m_fn=lambda _: {"ema_ribbon_alignment": "BULLISH"},
         setups_fn=_setups,
-        market_context_fn=lambda _: {"volatility_regime": "NORMAL_VOLATILITY", "event_risk": "LOW"},
+        market_context_fn=lambda ts: {"as_of": ts, "volatility_regime": "NORMAL_VOLATILITY", "event_risk": "LOW"},
     )
     sigs_full, _ = scan_strategy_signals(
         bars_5m=bars,
@@ -69,7 +69,7 @@ def test_prefix_parity_and_future_mutation_invariance() -> None:
         htf_features_fn=lambda _: {"ema_ribbon_alignment": "BULLISH", "supertrend_direction": 1},
         features_5m_fn=lambda _: {"ema_ribbon_alignment": "BULLISH"},
         setups_fn=_setups,
-        market_context_fn=lambda _: {"volatility_regime": "NORMAL_VOLATILITY", "event_risk": "LOW"},
+        market_context_fn=lambda ts: {"as_of": ts, "volatility_regime": "NORMAL_VOLATILITY", "event_risk": "LOW"},
     )
 
     full_before_cutoff = [s for s in sigs_full if s.available_at <= cutoff]
@@ -90,7 +90,7 @@ def test_prefix_parity_and_future_mutation_invariance() -> None:
         htf_features_fn=lambda _: {"ema_ribbon_alignment": "BULLISH", "supertrend_direction": 1},
         features_5m_fn=lambda _: {"ema_ribbon_alignment": "BULLISH"},
         setups_fn=_setups,
-        market_context_fn=lambda _: {"volatility_regime": "NORMAL_VOLATILITY", "event_risk": "LOW"},
+        market_context_fn=lambda ts: {"as_of": ts, "volatility_regime": "NORMAL_VOLATILITY", "event_risk": "LOW"},
     )
     mutated_before_cutoff = [s for s in sigs_mutated if s.available_at <= cutoff]
     assert [(s.signal_uid, s.decision, s.strategy_name) for s in sigs_prefix] == [
@@ -126,7 +126,7 @@ def test_strategy_api_point_in_time_and_safety_flags() -> None:
             conflicting_evidence_json=[],
             rejection_reasons_json=[],
             metadata_json={"test": True},
-            strategy_version="1.0.0",
+            strategy_version="1.0.1",
             configuration_hash="test_hash",
             dataset_version="v1",
             confidence_probability=None,

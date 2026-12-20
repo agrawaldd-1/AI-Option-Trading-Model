@@ -202,3 +202,15 @@
   - Benchmark: `90.48s`, `1,281.03 MB` traced peak memory (`4,102.46 MB` RSS), `25.75 MB` PostgreSQL storage delta.
 - Added `/api/v1/strategies/*` endpoints and frontend `/strategies` (`StrategyEngine.jsx`) with `execution_authorized=false` and `confidence_probability=null`.
 - Verified `pytest -v` (`114 passed` in `45.29s`), `vitest --run` (`8 test files, 9 tests passed`), and `vite build` (`5.61s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS deferred, and Phase 11 has not started.
+
+
+## Phase 10.1 — Correctness Patch (`v1.0.1`)
+- Bumped strategy version to `1.0.1` in `configs/strategies.yaml` (preserving `1.0.0` records in PostgreSQL) and added Alembic migration `5c40291b541b` for `strategy_decision_ledger` and episode/profile fields.
+- Added source episode deduplication (`source_episode_key` from `DetectedSetup.id` / `DetectedChartPattern.pattern_uid`), mandatory `1d` + `1h` + `5m` + fresh `MarketContextSnapshot` gates, separate `BULLISH`/`BEARISH` evaluation inside each strategy, `15:30 IST` session-close cutoff & missing-final-candle expiration, and full per-bar `StrategyDecisionLedger` recording.
+- Pinned every upstream dataset identity separately by module and timeframe (`features_1d`, `features_1h`, `features_5m`, `structure_1d`, `structure_1h`, `setups_15m`, `chart_patterns_15m`, `chart_patterns_1h`, `candlestick_5m`, `volatility_5m`, `options_eod`).
+- Recomputed NIFTY `v1.0.1` across `89,775` 5M bars (`quality_audit_status="PASSED"`, `0` duplicates, `0` duplicate source episodes, `0` timestamp/session-close violations, `100%` decision reconciliation):
+  - `SPOT_RESEARCH_BASELINE` (`job_id=5`): `16,897` unique signals (`BUY_CE=8,899`, `BUY_PE=7,998`, `NO_TRADE=72,878`, `duplicate_episode_suppressions=95,358`, `506.66s`, `3,957.93 MB` peak RSS).
+  - `DERIVATIVES_ENRICHED_RESEARCH` (`job_id=6`): `9,992` unique signals (`BUY_CE=5,171`, `BUY_PE=4,821`, `NO_TRADE=79,783`, `duplicate_episode_suppressions=57,908`, `390.64s`, `3,961.40 MB` peak RSS, `options_eod="pg_opt_ddd3fa95cde0"`).
+  - `LIVE_EXECUTION_REQUIRED`: disabled/unavailable while FYERS is deferred.
+  - Storage delta (both profiles + `179,550` ledger rows): `115.61 MB`, `1,252.28 MB` traced peak memory.
+- Verified `pytest -v` (`119 passed` in `43.50s`), `vitest --run` (`8 test files, 9 tests passed`), and `vite build` (`6.45s`).

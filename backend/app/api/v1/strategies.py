@@ -10,6 +10,7 @@ import app.services.strategies.evaluators  # noqa: F401
 from app.db.session import SessionLocal, get_db
 from app.models.strategies import (
     StrategyComputationJob,
+    StrategyDecisionLedger,
     StrategyQualityReport,
     StrategySignal,
 )
@@ -22,12 +23,13 @@ router = APIRouter(prefix="/strategies", tags=["Rule-Based Strategy Engine"])
 
 class StrategyComputeRequest(BaseModel):
     underlying: str = "NIFTY"
+    research_profile: str = "SPOT_RESEARCH_BASELINE"
 
 
 def _bg_strategy_replay(req: StrategyComputeRequest) -> None:
     db = SessionLocal()
     try:
-        run_strategy_historical_replay(db=db, underlying=req.underlying)
+        run_strategy_historical_replay(db=db, underlying=req.underlying, research_profile=req.research_profile)
     except Exception:
         pass
     finally:
@@ -49,11 +51,16 @@ def _serialize_signal(s: StrategySignal, as_of_timestamp: datetime | None = None
         "strategy_name": s.strategy_name,
         "underlying": s.underlying,
         "timeframe": s.timeframe,
+        "research_profile": s.research_profile,
         "decision": s.decision,
         "lifecycle_status": eff_status,
         "signal_timestamp": s.signal_timestamp.isoformat(),
         "available_at": s.available_at.isoformat(),
         "expired_at": s.expired_at.isoformat() if (as_of_timestamp is None or eff_status == "EXPIRED") and s.expired_at else None,
+        "invalidated_at": s.invalidated_at.isoformat() if (as_of_timestamp is None or eff_status == "INVALIDATED") and s.invalidated_at else None,
+        "source_episode_key": s.source_episode_key,
+        "invalidation_level": s.invalidation_level,
+        "source_dataset_identities": s.source_dataset_identities_json,
         "daily_trend": s.daily_trend,
         "htf_bias": s.htf_bias,
         "volatility_regime": s.volatility_regime,
@@ -75,6 +82,7 @@ def get_strategy_definitions() -> dict[str, Any]:
     return {
         "version": cfg.version,
         "configuration_hash": cfg.config_hash,
+        "research_profiles": {k: v.model_dump() for k, v in cfg.research_profiles.items()},
         "count": len(defs),
         "items": [
             {
@@ -89,7 +97,8 @@ def get_strategy_definitions() -> dict[str, Any]:
 @router.get("/active")
 def get_active_signals(
     underlying: str = "NIFTY",
-    strategy_version: str = "1.0.0",
+    strategy_version: str = "1.0.1",
+    research_profile: str | None = None,
     dataset_version: str | None = None,
     as_of_timestamp: datetime | None = None,
     limit: int = Query(default=50, ge=1, le=500),
@@ -99,6 +108,8 @@ def get_active_signals(
         StrategySignal.underlying == underlying,
         StrategySignal.strategy_version == strategy_version,
     )
+    if research_profile is not None:
+        stmt = stmt.where(StrategySignal.research_profile == research_profile)
     if dataset_version is not None:
         stmt = stmt.where(StrategySignal.dataset_version == dataset_version)
     if as_of_timestamp is not None:
@@ -110,7 +121,7 @@ def get_active_signals(
         stmt = stmt.where(StrategySignal.lifecycle_status == "ACTIVE")
         rows = list(db.execute(stmt.order_by(StrategySignal.available_at.desc()).limit(limit)).scalars().all())
         items = [_serialize_signal(r) for r in rows]
-    return {"underlying": underlying, "count": len(items), "items": items}
+    return {"underlying": underlying, "strategy_version": strategy_version, "count": len(items), "items": items}
 
 
 @router.get("/history")
@@ -118,7 +129,8 @@ def get_signal_history(
     underlying: str = "NIFTY",
     strategy_name: str | None = None,
     decision: str | None = None,
-    strategy_version: str = "1.0.0",
+    strategy_version: str = "1.0.1",
+    research_profile: str | None = None,
     dataset_version: str | None = None,
     as_of_timestamp: datetime | None = None,
     limit: int = Query(default=100, ge=1, le=500),
@@ -129,6 +141,8 @@ def get_signal_history(
         StrategySignal.underlying == underlying,
         StrategySignal.strategy_version == strategy_version,
     )
+    if research_profile is not None:
+        stmt = stmt.where(StrategySignal.research_profile == research_profile)
     if strategy_name:
         stmt = stmt.where(StrategySignal.strategy_name == strategy_name.upper())
     if decision:
@@ -141,6 +155,7 @@ def get_signal_history(
     rows = list(db.execute(stmt.order_by(StrategySignal.available_at.desc()).limit(limit).offset(offset)).scalars().all())
     return {
         "underlying": underlying,
+        "strategy_version": strategy_version,
         "count": len(rows),
         "items": [_serialize_signal(r, as_of_timestamp) for r in rows],
     }
@@ -149,7 +164,8 @@ def get_signal_history(
 @router.get("/summary")
 def get_strategy_summary(
     underlying: str = "NIFTY",
-    strategy_version: str = "1.0.0",
+    strategy_version: str = "1.0.1",
+    research_profile: str | None = None,
     dataset_version: str | None = None,
     as_of_timestamp: datetime | None = None,
     db: Session = Depends(get_db),
@@ -158,20 +174,46 @@ def get_strategy_summary(
         StrategySignal.underlying == underlying,
         StrategySignal.strategy_version == strategy_version,
     ]
+    l_flt = [
+        StrategyDecisionLedger.underlying == underlying,
+        StrategyDecisionLedger.strategy_version == strategy_version,
+    ]
+    if research_profile is not None:
+        flt.append(StrategySignal.research_profile == research_profile)
+        l_flt.append(StrategyDecisionLedger.research_profile == research_profile)
     if dataset_version is not None:
         flt.append(StrategySignal.dataset_version == dataset_version)
+        l_flt.append(StrategyDecisionLedger.dataset_version == dataset_version)
     if as_of_timestamp is not None:
         flt.append(StrategySignal.available_at <= as_of_timestamp)
+        l_flt.append(StrategyDecisionLedger.available_at <= as_of_timestamp)
 
     total = db.execute(select(func.count(StrategySignal.id)).where(*flt)).scalar_one()
-    by_dec = db.execute(select(StrategySignal.decision, func.count(StrategySignal.id)).where(*flt).group_by(StrategySignal.decision)).all()
     by_strat = db.execute(select(StrategySignal.strategy_name, func.count(StrategySignal.id)).where(*flt).group_by(StrategySignal.strategy_name)).all()
+
+    ledger_dec = db.execute(
+        select(StrategyDecisionLedger.decision, func.count(StrategyDecisionLedger.id)).where(*l_flt).group_by(StrategyDecisionLedger.decision)
+    ).all()
+    if ledger_dec:
+        by_decision = {r[0]: int(r[1]) for r in ledger_dec}
+        evaluated_timestamps = sum(by_decision.values())
+    else:
+        sig_dec = db.execute(select(StrategySignal.decision, func.count(StrategySignal.id)).where(*flt).group_by(StrategySignal.decision)).all()
+        by_decision = {r[0]: int(r[1]) for r in sig_dec}
+        evaluated_timestamps = int(total)
+
+    latest_q = db.execute(select(StrategyQualityReport).order_by(StrategyQualityReport.id.desc()).limit(1)).scalar_one_or_none()
+    rej_dist = (latest_q.report_json or {}).get("rejection_reason_counts", {}) if latest_q else {}
+
     return {
         "underlying": underlying,
         "strategy_version": strategy_version,
+        "research_profile": research_profile or "ALL",
         "total_signals": int(total),
-        "by_decision": {r[0]: int(r[1]) for r in by_dec},
+        "evaluated_timestamps": int(evaluated_timestamps),
+        "by_decision": by_decision,
         "by_strategy": {r[0]: int(r[1]) for r in by_strat},
+        "rejection_reason_counts": rej_dist,
     }
 
 
@@ -189,6 +231,7 @@ def get_strategy_quality(db: Session = Depends(get_db)) -> dict[str, Any]:
                 "timestamp_violations": r.timestamp_violations,
                 "missing_evidence_count": r.missing_evidence_count,
                 "quality_audit_status": r.quality_audit_status,
+                "report": r.report_json,
             }
             for r in rows
         ],
@@ -204,6 +247,8 @@ def get_strategy_jobs(db: Session = Depends(get_db)) -> dict[str, Any]:
             {
                 "id": r.id,
                 "batch_id": r.batch_id,
+                "strategy_version": r.strategy_version,
+                "research_profile": r.research_profile,
                 "status": r.job_status,
                 "processed_bars": r.processed_bars,
                 "signals_generated": r.signals_generated,
@@ -221,7 +266,7 @@ def get_strategy_jobs(db: Session = Depends(get_db)) -> dict[str, Any]:
 @router.post("/compute", status_code=202)
 def compute_strategies(req: StrategyComputeRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
     background_tasks.add_task(_bg_strategy_replay, req)
-    return {"status": "ACCEPTED", "underlying": req.underlying}
+    return {"status": "ACCEPTED", "underlying": req.underlying, "research_profile": req.research_profile}
 
 
 @router.post("/jobs/{job_id}/cancel")

@@ -48,3 +48,15 @@ For every completed `5m` NIFTY bar (`as_of = bar.candle_close_time`):
 - **Total Research Signals:** `20,521` (`BUY_CE`: `10,988`, `BUY_PE`: `9,533`)
 - **Quality Audit:** `PASSED` (`duplicate_signals=0`, `timestamp_violations=0`, `missing_evidence_count=0`)
 - **Performance:** `90.48s`, `1,281.03 MB` traced peak memory (`4,102.46 MB` RSS), `25.75 MB` PostgreSQL delta
+
+
+## Phase 10.1 Updates (`v1.0.1`)
+- **Research Profiles:**
+  - `SPOT_RESEARCH_BASELINE`: Offline NIFTY spot, structure, pattern, and volatility baseline.
+  - `DERIVATIVES_ENRICHED_RESEARCH`: Spot baseline enriched with lagged EOD Phase 8.1 options context (`options_eod`).
+  - `LIVE_EXECUTION_REQUIRED`: Disabled/unavailable while FYERS live integration is deferred.
+- **Source Episode Uniqueness:** Every candidate carries `source_episode_key` (`setup:<id>` or `chart:<pattern_uid>`). One unchanged confirmed episode emits at most one approved research signal even after cooldown expiration.
+- **Mandatory Gates:** `require_daily_and_1h_context: true`, `require_5m_features: true`, `require_fresh_market_context: true` (`<= 15m`), and `15:30 IST` session-close new-signal cutoff.
+- **Full Decision Ledger (`v1.0.1`):**
+  - `SPOT_RESEARCH_BASELINE`: `89,775` bars (`8,899 BUY_CE`, `7,998 BUY_PE`, `72,878 NO_TRADE`, `95,358` duplicate episode suppressions).
+  - `DERIVATIVES_ENRICHED_RESEARCH`: `89,775` bars (`5,171 BUY_CE`, `4,821 BUY_PE`, `79,783 NO_TRADE`, `57,908` duplicate episode suppressions).

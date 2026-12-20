@@ -77,6 +77,7 @@ from app.models.setups import (
 )
 from app.models.strategies import (
     StrategyComputationJob,
+    StrategyDecisionLedger,
     StrategyDefinitionModel,
     StrategyQualityReport,
     StrategySignal,

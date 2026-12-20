@@ -3,15 +3,15 @@ from datetime import datetime
 from typing import Any, Callable, Sequence
 
 import app.services.strategies.evaluators  # noqa: F401
-from app.services.patterns.geometry import CandleBar
+from app.services.patterns.geometry import IST, CandleBar
 from app.services.strategies.configuration import StrategiesConfig
 from app.services.strategies.conflict_resolution import resolve_strategy_conflicts
 from app.services.strategies.data_quality_filters import check_mandatory_quality_gates
 from app.services.strategies.entry_confirmation import check_5m_entry_confirmation
-from app.services.strategies.lifecycle import update_signal_lifecycle
+from app.services.strategies.lifecycle import parse_ist_cutoff, update_signal_lifecycle
 from app.services.strategies.multi_timeframe_trend import evaluate_timeframe_bias
 from app.services.strategies.registry import STRATEGY_REGISTRY
-from app.services.strategies.schemas import ResearchSignalRecord, StrategyCandidate
+from app.services.strategies.schemas import DecisionLedgerRecord, ResearchSignalRecord, StrategyCandidate
 
 LookupDictFn = Callable[[datetime], dict[str, Any] | None]
 LookupListFn = Callable[[datetime], list[dict[str, Any]]]
@@ -31,19 +31,27 @@ def scan_strategy_signals(
     chart_patterns_fn: LookupListFn | None = None,
     candlestick_5m_fn: LookupListFn | None = None,
     market_context_fn: LookupDictFn | None = None,
+    derivatives_context_fn: LookupDictFn | None = None,
+    research_profile: str = "SPOT_RESEARCH_BASELINE",
+    source_dataset_identities: dict[str, Any] | None = None,
     dataset_version: str = "v1",
     cancel_check: Callable[[], bool] | None = None,
     record_no_trade_on_bars: bool = False,
+    ledger_out: list[DecisionLedgerRecord] | None = None,
 ) -> tuple[list[ResearchSignalRecord], list[dict[str, Any]]]:
     """
-    Chronological, strictly causal Phase 10 Rule-Based Strategy Engine.
-    Evaluates completed 5M bars using point-in-time Daily, 1H, 15M, Options/Volatility context.
-    Produces unvalidated research decisions (BUY_CE, BUY_PE, NO_TRADE) with execution_authorized=False.
+    Chronological, strictly causal Phase 10.1 Rule-Based Strategy Engine.
+    - Deduplicates by source_episode_key so one unchanged setup emits at most 1 candidate.
+    - Blocks new intraday signals at or after configured strict_intraday_expiry_ist.
+    - Enforces mandatory HTF, 5M, and freshness gates.
+    - Evaluates bullish and bearish candidates separately before conflict resolution.
+    - Records exactly one DecisionLedgerRecord per evaluated 5M bar when ledger_out is provided.
     """
     if not bars_5m:
         return [], []
 
     cfg_hash = config.config_hash
+    expiry_cutoff = parse_ist_cutoff(config.session_policy.strict_intraday_expiry_ist)
     enabled_rules = [
         (name, rule, rule.model_dump(), STRATEGY_REGISTRY.get_evaluator(name))
         for name, rule in config.strategies.items()
@@ -54,7 +62,35 @@ def scan_strategy_signals(
     all_signals: list[ResearchSignalRecord] = []
     all_events: list[dict[str, Any]] = []
     seen_uids: set[str] = set()
+    consumed_episodes: set[str] = set()
     last_signal_bar_by_dir: dict[str, int] = {}
+
+    def _record_ledger(
+        bar_obj: CandleBar,
+        as_of_ts: datetime,
+        decision: str,
+        strategy_name: str,
+        ep_key: str | None,
+        reasons: list[str],
+        d_trend: str,
+        h_bias: str,
+        v_reg: str,
+    ) -> None:
+        if ledger_out is not None:
+            ledger_out.append(
+                DecisionLedgerRecord(
+                    decision_timestamp=bar_obj.timestamp,
+                    available_at=as_of_ts,
+                    research_profile=research_profile,
+                    decision=decision,  # type: ignore[arg-type]
+                    strategy_name=strategy_name,
+                    source_episode_key=ep_key,
+                    rejection_reasons=reasons[:10],
+                    daily_trend=d_trend,  # type: ignore[arg-type]
+                    htf_bias=h_bias,  # type: ignore[arg-type]
+                    volatility_regime=v_reg,
+                )
+            )
 
     for i, bar in enumerate(bars_5m):
         if cancel_check is not None and i % 500 == 0 and cancel_check():
@@ -65,7 +101,12 @@ def scan_strategy_signals(
         # 1. Update active signal lifecycles
         still_active: list[ResearchSignalRecord] = []
         for sig in active_signals:
-            ev = update_signal_lifecycle(sig, bar, i)
+            ev = update_signal_lifecycle(
+                sig,
+                bar,
+                i,
+                strict_intraday_expiry_ist=config.session_policy.strict_intraday_expiry_ist,
+            )
             if ev is not None:
                 all_events.append(ev)
             if sig.lifecycle_status in ("GENERATED", "ACTIVE"):
@@ -79,23 +120,38 @@ def scan_strategy_signals(
         d_struct = daily_structure_fn(as_of) if daily_structure_fn else "UNCERTAIN"
         h_struct = htf_structure_fn(as_of) if htf_structure_fn else "UNCERTAIN"
         m_ctx = market_context_fn(as_of) if market_context_fn else None
+        deriv_ctx = derivatives_context_fn(as_of) if derivatives_context_fn else None
 
         daily_trend, d_ev = evaluate_timeframe_bias(d_feat, d_struct)
         htf_bias, h_ev = evaluate_timeframe_bias(h_feat, h_struct)
         vol_regime = (m_ctx or {}).get("volatility_regime", "UNCERTAIN")
 
-        # 3. Mandatory data-quality & regime safety gates
+        # 3. Block new intraday signal creation at or after session-close cutoff
+        if as_of.astimezone(IST).time() >= expiry_cutoff:
+            _record_ledger(
+                bar, as_of, "NO_TRADE", "SESSION_CLOSE_CUTOFF", None,
+                [f"SESSION_CLOSE_CUTOFF_{config.session_policy.strict_intraday_expiry_ist}"],
+                daily_trend, htf_bias, vol_regime,
+            )
+            continue
+
+        # 4. Mandatory data-quality, freshness & regime safety gates
         passed_q, q_reasons = check_mandatory_quality_gates(
             bar=bar,
             timeframe=config.primary_timeframe,
             daily_features=d_feat,
             htf_features=h_feat,
+            features_5m=f_5m,
             market_context=m_ctx,
             gates=config.quality_gates,
+            research_profile=research_profile,
+            as_of=as_of,
+            derivatives_context=deriv_ctx,
         )
         if not passed_q:
+            _record_ledger(bar, as_of, "NO_TRADE", "QUALITY_GATE", None, q_reasons, daily_trend, htf_bias, vol_regime)
             if record_no_trade_on_bars:
-                uid = hashlib.sha256(f"{config.underlying}:{as_of.isoformat()}:NO_TRADE:{cfg_hash}".encode()).hexdigest()[:24]
+                uid = hashlib.sha256(f"{config.underlying}:{research_profile}:{as_of.isoformat()}:NO_TRADE:{cfg_hash}".encode()).hexdigest()[:24]
                 if uid not in seen_uids:
                     seen_uids.add(uid)
                     all_signals.append(
@@ -112,6 +168,8 @@ def scan_strategy_signals(
                             daily_trend=daily_trend,
                             htf_bias=htf_bias,
                             volatility_regime=vol_regime,
+                            research_profile=research_profile,
+                            source_dataset_identities=source_dataset_identities or {},
                             rejection_reasons=q_reasons,
                             strategy_version=config.version,
                             configuration_hash=cfg_hash,
@@ -122,7 +180,7 @@ def scan_strategy_signals(
                     )
             continue
 
-        # 4. Evaluate all enabled rule-based strategies
+        # 5. Evaluate all enabled rule-based strategies (separately by direction)
         setups = setups_fn(as_of) if setups_fn else []
         chart_pats = chart_patterns_fn(as_of) if chart_patterns_fn else []
         cands_5m = candlestick_5m_fn(as_of) if candlestick_5m_fn else []
@@ -134,27 +192,39 @@ def scan_strategy_signals(
             "active_setups": setups,
             "active_chart_patterns": chart_pats,
             "market_context": m_ctx,
+            "derivatives_context": deriv_ctx,
+            "has_genuine_volume": bool(bar.volume and bar.volume > 0),
         }
 
         candidates: list[StrategyCandidate] = []
         rejection_notes: list[str] = []
         for s_name, rule_obj, rule_dict, eval_fn in enabled_rules:
-            cand = eval_fn(eval_ctx, rule_dict)
-            if cand is None:
+            cands = eval_fn(eval_ctx, rule_dict)
+            if not cands:
                 continue
-            if rule_obj.require_5m_confirmation:
-                ok_5m, ev_5m = check_5m_entry_confirmation(bar, cand.direction, f_5m, cands_5m)
-                if not ok_5m:
-                    rejection_notes.extend([f"{s_name}:{r}" for r in ev_5m])
+            if not isinstance(cands, list):
+                cands = [cands]
+            for cand in cands:
+                if cand.source_episode_key and cand.source_episode_key in consumed_episodes:
+                    rejection_notes.append(f"{s_name}:DUPLICATE_SOURCE_EPISODE_SUPPRESSED:{cand.source_episode_key}")
                     continue
-                cand.supporting_evidence.extend(ev_5m)
-            cand.supporting_evidence.extend([*d_ev, *h_ev, f"vol_regime={vol_regime}"])
-            candidates.append(cand)
+                if rule_obj.require_5m_confirmation:
+                    ok_5m, ev_5m = check_5m_entry_confirmation(bar, cand.direction, f_5m, cands_5m)
+                    if not ok_5m:
+                        rejection_notes.extend([f"{s_name}:{r}" for r in ev_5m])
+                        continue
+                    cand.supporting_evidence.extend(ev_5m)
+                cand.supporting_evidence.extend([*d_ev, *h_ev, f"vol_regime={vol_regime}"])
+                if deriv_ctx and research_profile == "DERIVATIVES_ENRICHED_RESEARCH":
+                    cand.supporting_evidence.append(f"lagged_eod_pcr={deriv_ctx.get('pcr_oi')}")
+                candidates.append(cand)
 
         decision, winner, conflict_reasons = resolve_strategy_conflicts(candidates)
         if decision == "NO_TRADE" or winner is None:
+            all_reasons = (conflict_reasons + rejection_notes) if (conflict_reasons or rejection_notes) else ["NO_ELIGIBLE_STRATEGY_CANDIDATE"]
+            _record_ledger(bar, as_of, "NO_TRADE", "CONFLICT_OR_ELIGIBILITY_GATE", None, all_reasons, daily_trend, htf_bias, vol_regime)
             if record_no_trade_on_bars and (conflict_reasons or rejection_notes):
-                uid = hashlib.sha256(f"{config.underlying}:{as_of.isoformat()}:NO_TRADE:{cfg_hash}".encode()).hexdigest()[:24]
+                uid = hashlib.sha256(f"{config.underlying}:{research_profile}:{as_of.isoformat()}:NO_TRADE:{cfg_hash}".encode()).hexdigest()[:24]
                 if uid not in seen_uids:
                     seen_uids.add(uid)
                     all_signals.append(
@@ -171,7 +241,9 @@ def scan_strategy_signals(
                             daily_trend=daily_trend,
                             htf_bias=htf_bias,
                             volatility_regime=vol_regime,
-                            rejection_reasons=(conflict_reasons + rejection_notes)[:10],
+                            research_profile=research_profile,
+                            source_dataset_identities=source_dataset_identities or {},
+                            rejection_reasons=all_reasons[:10],
                             strategy_version=config.version,
                             configuration_hash=cfg_hash,
                             dataset_version=dataset_version,
@@ -181,18 +253,34 @@ def scan_strategy_signals(
                     )
             continue
 
-        # 5. Cooldown & duplicate prevention
+        # 6. Cooldown & source episode deduplication
         last_i = last_signal_bar_by_dir.get(decision)
         if last_i is not None and (i - last_i) <= config.session_policy.cooldown_bars_same_direction:
+            _record_ledger(
+                bar, as_of, "NO_TRADE", "COOLDOWN_GATE", winner.source_episode_key or None,
+                [f"COOLDOWN_SUPPRESSED_{decision}"], daily_trend, htf_bias, vol_regime,
+            )
             continue
 
+        if winner.source_episode_key:
+            consumed_episodes.add(winner.source_episode_key)
+
         uid = hashlib.sha256(
-            f"{config.underlying}:{config.primary_timeframe}:{winner.strategy_name}:{decision}:{as_of.isoformat()}:{cfg_hash}".encode()
+            f"{config.underlying}:{research_profile}:{config.primary_timeframe}:{winner.strategy_name}:{decision}:{as_of.isoformat()}:{cfg_hash}".encode()
         ).hexdigest()[:24]
         if uid in seen_uids:
+            _record_ledger(
+                bar, as_of, "NO_TRADE", "DUPLICATE_UID_GATE", winner.source_episode_key or None,
+                ["DUPLICATE_SIGNAL_UID"], daily_trend, htf_bias, vol_regime,
+            )
             continue
         seen_uids.add(uid)
         last_signal_bar_by_dir[decision] = i
+
+        _record_ledger(
+            bar, as_of, decision, winner.strategy_name, winner.source_episode_key or None,
+            [], daily_trend, htf_bias, vol_regime,
+        )
 
         sig = ResearchSignalRecord(
             signal_uid=uid,
@@ -206,13 +294,22 @@ def scan_strategy_signals(
             daily_trend=daily_trend,
             htf_bias=htf_bias,
             volatility_regime=vol_regime,
+            research_profile=research_profile,
+            source_episode_key=winner.source_episode_key or None,
+            invalidation_level=winner.invalidation_level,
+            source_dataset_identities=source_dataset_identities or {},
             supporting_evidence=winner.supporting_evidence,
             conflicting_evidence=winner.conflicting_evidence,
             rejection_reasons=rejection_notes[:5],
             metadata_json={
                 "source_setup_type": winner.source_setup_type,
                 "source_pattern_type": winner.source_pattern_type,
-                "quality_score": winner.quality_score,
+                "source_setup_ids": winner.source_setup_ids,
+                "source_pattern_uids": winner.source_pattern_uids,
+                "source_timeframe": winner.source_timeframe,
+                "source_confirmed_at": winner.source_confirmed_at.isoformat() if winner.source_confirmed_at else None,
+                "contributing_strategies": winner.contributing_strategies,
+                "eligibility_score": winner.quality_score,
                 "close_price": bar.close,
             },
             strategy_version=config.version,

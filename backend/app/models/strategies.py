@@ -54,6 +54,10 @@ class StrategySignal(Base):
     daily_trend: Mapped[str] = mapped_column(String(16), nullable=False)
     htf_bias: Mapped[str] = mapped_column(String(16), nullable=False)
     volatility_regime: Mapped[str] = mapped_column(String(32), nullable=False)
+    research_profile: Mapped[str] = mapped_column(String(48), nullable=False, server_default="SPOT_RESEARCH_BASELINE", index=True)
+    source_episode_key: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    invalidation_level: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source_dataset_identities_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
     supporting_evidence_json: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     conflicting_evidence_json: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     rejection_reasons_json: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
@@ -85,6 +89,7 @@ class StrategyComputationJob(Base):
             "uq_strat_jobs_active_running",
             "underlying",
             "strategy_version",
+            "research_profile",
             unique=True,
             postgresql_where=text("job_status = 'RUNNING'"),
         ),
@@ -94,6 +99,7 @@ class StrategyComputationJob(Base):
     batch_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     underlying: Mapped[str] = mapped_column(String(32), nullable=False)
     strategy_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    research_profile: Mapped[str] = mapped_column(String(48), nullable=False, server_default="SPOT_RESEARCH_BASELINE")
     job_status: Mapped[str] = mapped_column(String(24), nullable=False, default="RUNNING")
     processed_bars: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     signals_generated: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -117,4 +123,39 @@ class StrategyQualityReport(Base):
     timestamp_violations: Mapped[int] = mapped_column(Integer, nullable=False)
     missing_evidence_count: Mapped[int] = mapped_column(Integer, nullable=False)
     quality_audit_status: Mapped[str] = mapped_column(String(24), nullable=False)
+    report_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class StrategyDecisionLedger(Base):
+    __tablename__ = "strategy_decision_ledger"
+    __table_args__ = (
+        UniqueConstraint(
+            "underlying",
+            "timeframe",
+            "research_profile",
+            "strategy_version",
+            "dataset_version",
+            "decision_timestamp",
+            name="uq_strat_ledger_ts",
+        ),
+        Index("ix_strat_ledger_prof_dec", "underlying", "research_profile", "strategy_version", "decision"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    underlying: Mapped[str] = mapped_column(String(32), nullable=False)
+    timeframe: Mapped[str] = mapped_column(String(8), nullable=False)
+    research_profile: Mapped[str] = mapped_column(String(48), nullable=False)
+    strategy_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    dataset_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    decision_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    decision: Mapped[str] = mapped_column(String(16), nullable=False)
+    strategy_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_episode_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    rejection_reasons_json: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    daily_trend: Mapped[str] = mapped_column(String(16), nullable=False)
+    htf_bias: Mapped[str] = mapped_column(String(16), nullable=False)
+    volatility_regime: Mapped[str] = mapped_column(String(32), nullable=False)
+    confidence_probability: Mapped[float | None] = mapped_column(Float, nullable=True)
+    execution_authorized: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

@@ -21,3 +21,10 @@ All 9 strategies are defined in `configs/strategies.yaml` and registered in `STR
 - `block_on_extreme_volatility`: `true`
 - `block_on_critical_event_risk`: `true`
 - `require_valid_bar`: `true`
+
+
+## Phase 10.1 Eligibility & Conflict Rules (`v1.0.1`)
+- **Mandatory HTF Alignment:** Strategies with `require_htf_alignment: true` require both `1d` trend and `1h` bias to match the signal direction (`UNCERTAIN` or `NEUTRAL` is rejected).
+- **Countertrend Strategies:** `FALSE_BREAKOUT_REVERSAL`, `GAP_FADE_OR_CONTINUATION`, and `CPR_PIVOT_REACTION` allow `NEUTRAL` or opposing HTF when `allow_countertrend_neutral_htf: true`, but still reject `UNCERTAIN` HTF.
+- **Intra-Strategy Conflict Resolution:** `BULLISH` and `BEARISH` setups are evaluated separately inside each strategy before global conflict resolution; simultaneous opposing candidates resolve to `NO_TRADE`.
+- **Deterministic Priority:** `1=OPENING_RANGE_BREAKOUT`, `2=PDH_PDL_BREAKOUT`, `3=BREAKOUT_RETEST`, `4=TREND_PULLBACK`, `5=CHART_PATTERN_BREAKOUT`, `6=RANGE_BREAKOUT`, `7=FALSE_BREAKOUT_REVERSAL`, `8=GAP_FADE_OR_CONTINUATION`, `9=CPR_PIVOT_REACTION`.

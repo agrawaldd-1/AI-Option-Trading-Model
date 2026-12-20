@@ -17,6 +17,14 @@ class StrategySourceVersionsConfig(BaseModel):
     volatility: str = "1.0.1"
 
 
+class ResearchProfileConfig(BaseModel):
+    model_config = {"extra": "forbid"}
+    enabled: bool = True
+    description: str = ""
+    require_derivatives_context: bool = False
+    require_live_execution_feed: bool = False
+
+
 class StrategySessionPolicyConfig(BaseModel):
     model_config = {"extra": "forbid"}
     strict_intraday_expiry_ist: str = "15:30"
@@ -27,19 +35,27 @@ class StrategySessionPolicyConfig(BaseModel):
 class StrategyQualityGatesConfig(BaseModel):
     model_config = {"extra": "forbid"}
     require_valid_bar: bool = True
-    require_daily_and_1h_context: bool = False
+    require_daily_and_1h_context: bool = True
+    require_5m_features: bool = True
+    require_fresh_market_context: bool = True
+    max_market_context_age_minutes: int = Field(default=15, ge=1, le=120)
     block_on_extreme_volatility: bool = True
     block_on_critical_event_risk: bool = True
-    allow_htf_neutral_for_countertrend: bool = False
+    allow_htf_neutral_for_countertrend: bool = True
+    require_genuine_volume_for_vwap: bool = True
 
 
 class StrategyRuleConfig(BaseModel):
     model_config = {"extra": "forbid"}
     enabled: bool = True
     category: str = Field(min_length=2)
+    priority: int = Field(default=5, ge=1, le=100)
+    evidence_group: str = Field(default="GENERAL", min_length=2)
     setup_types: list[str] = Field(default_factory=list)
     require_htf_alignment: bool = True
+    allow_countertrend_neutral_htf: bool = False
     require_5m_confirmation: bool = True
+    requires_vwap: bool = False
     min_setup_quality: float = Field(ge=0.0, le=1.0)
 
 
@@ -58,13 +74,14 @@ KNOWN_STRATEGIES = frozenset({
 
 class StrategiesConfig(BaseModel):
     model_config = {"extra": "forbid"}
-    version: str = "1.0.0"
+    version: str = "1.0.1"
     underlying: str = "NIFTY"
     source_versions: StrategySourceVersionsConfig = Field(default_factory=StrategySourceVersionsConfig)
     primary_timeframe: str = "5m"
     setup_timeframe: str = "15m"
     htf_bias_timeframe: str = "1h"
     daily_trend_timeframe: str = "1d"
+    research_profiles: dict[str, ResearchProfileConfig] = Field(default_factory=dict)
     session_policy: StrategySessionPolicyConfig
     quality_gates: StrategyQualityGatesConfig
     strategies: dict[str, StrategyRuleConfig]

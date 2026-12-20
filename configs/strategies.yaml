@@ -1,4 +1,4 @@
-version: "1.0.0"
+version: "1.0.1"
 underlying: "NIFTY"
 source_versions:
   features: "1.0.1"
@@ -14,6 +14,23 @@ setup_timeframe: "15m"
 htf_bias_timeframe: "1h"
 daily_trend_timeframe: "1d"
 
+research_profiles:
+  SPOT_RESEARCH_BASELINE:
+    enabled: true
+    description: "Offline NIFTY 5M/15M/1H/1D spot, technical, structure, pattern, and volatility baseline"
+    require_derivatives_context: false
+    require_live_execution_feed: false
+  DERIVATIVES_ENRICHED_RESEARCH:
+    enabled: true
+    description: "Spot baseline enriched with lagged EOD Phase 8.1 options context (explicitly labeled lagged EOD)"
+    require_derivatives_context: true
+    require_live_execution_feed: false
+  LIVE_EXECUTION_REQUIRED:
+    enabled: false
+    description: "Unavailable while FYERS live options chain and execution feeds are deferred"
+    require_derivatives_context: true
+    require_live_execution_feed: true
+
 session_policy:
   strict_intraday_expiry_ist: "15:30"
   signal_ttl_bars: 6
@@ -21,72 +38,112 @@ session_policy:
 
 quality_gates:
   require_valid_bar: true
-  require_daily_and_1h_context: false
+  require_daily_and_1h_context: true
+  require_5m_features: true
+  require_fresh_market_context: true
+  max_market_context_age_minutes: 15
   block_on_extreme_volatility: true
   block_on_critical_event_risk: true
-  allow_htf_neutral_for_countertrend: false
+  allow_htf_neutral_for_countertrend: true
+  require_genuine_volume_for_vwap: true
 
 strategies:
   OPENING_RANGE_BREAKOUT:
     enabled: true
     category: "BREAKOUT"
+    priority: 1
+    evidence_group: "INTRADAY_BREAKOUT"
     setup_types: ["OPENING_RANGE_BREAKOUT"]
     require_htf_alignment: true
+    allow_countertrend_neutral_htf: false
     require_5m_confirmation: true
+    requires_vwap: false
     min_setup_quality: 0.40
   PDH_PDL_BREAKOUT:
     enabled: true
     category: "BREAKOUT"
+    priority: 2
+    evidence_group: "LEVEL_BREAKOUT"
     setup_types: ["PDH_BREAKOUT", "PDL_BREAKDOWN"]
     require_htf_alignment: true
+    allow_countertrend_neutral_htf: false
     require_5m_confirmation: true
+    requires_vwap: false
     min_setup_quality: 0.40
   BREAKOUT_RETEST:
     enabled: true
     category: "CONTINUATION"
+    priority: 3
+    evidence_group: "BREAKOUT_CONTINUATION"
     setup_types: ["BREAKOUT_RETEST"]
     require_htf_alignment: true
+    allow_countertrend_neutral_htf: false
     require_5m_confirmation: true
+    requires_vwap: false
     min_setup_quality: 0.40
   TREND_PULLBACK:
     enabled: true
     category: "TREND"
+    priority: 4
+    evidence_group: "TREND_CONTINUATION"
     setup_types: ["TREND_PULLBACK"]
     require_htf_alignment: true
+    allow_countertrend_neutral_htf: false
     require_5m_confirmation: true
+    requires_vwap: false
+    min_setup_quality: 0.40
+  CHART_PATTERN_BREAKOUT:
+    enabled: true
+    category: "PATTERN"
+    priority: 5
+    evidence_group: "CHART_FORMATION"
+    setup_types: []
+    require_htf_alignment: true
+    allow_countertrend_neutral_htf: false
+    require_5m_confirmation: true
+    requires_vwap: false
+    min_setup_quality: 0.50
+  RANGE_BREAKOUT:
+    enabled: true
+    category: "BREAKOUT"
+    priority: 6
+    evidence_group: "RANGE_EXPANSION"
+    setup_types: ["RANGE_BREAKOUT"]
+    require_htf_alignment: true
+    allow_countertrend_neutral_htf: false
+    require_5m_confirmation: true
+    requires_vwap: false
     min_setup_quality: 0.40
   FALSE_BREAKOUT_REVERSAL:
     enabled: true
     category: "REVERSAL"
+    priority: 7
+    evidence_group: "COUNTERTREND_REVERSAL"
     setup_types: ["FALSE_BREAKOUT"]
     require_htf_alignment: false
+    allow_countertrend_neutral_htf: true
     require_5m_confirmation: true
+    requires_vwap: false
     min_setup_quality: 0.45
-  CHART_PATTERN_BREAKOUT:
-    enabled: true
-    category: "PATTERN"
-    setup_types: []
-    require_htf_alignment: true
-    require_5m_confirmation: true
-    min_setup_quality: 0.50
   GAP_FADE_OR_CONTINUATION:
     enabled: true
     category: "GAP"
+    priority: 8
+    evidence_group: "GAP_STRUCTURE"
     setup_types: ["GAP_FILL", "GAP_UP_REVERSAL", "GAP_DOWN_REVERSAL"]
     require_htf_alignment: false
+    allow_countertrend_neutral_htf: true
     require_5m_confirmation: true
+    requires_vwap: false
     min_setup_quality: 0.40
   CPR_PIVOT_REACTION:
     enabled: true
     category: "MEAN_REVERSION"
+    priority: 9
+    evidence_group: "PIVOT_REACTION"
     setup_types: ["CPR_BREAKOUT", "PDC_REJECTION", "PIVOT_POINT_REJECTION"]
     require_htf_alignment: false
+    allow_countertrend_neutral_htf: true
     require_5m_confirmation: true
-    min_setup_quality: 0.40
-  RANGE_BREAKOUT:
-    enabled: true
-    category: "BREAKOUT"
-    setup_types: ["RANGE_BREAKOUT"]
-    require_htf_alignment: true
-    require_5m_confirmation: true
+    requires_vwap: false
     min_setup_quality: 0.40

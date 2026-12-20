@@ -41,7 +41,7 @@ def _make_bar(
 
 def test_strategy_config_and_registry_have_all_nine_strategies() -> None:
     cfg = load_strategies_config()
-    assert cfg.version == "1.0.0"
+    assert cfg.version == "1.0.1"
     assert set(cfg.strategies.keys()) == KNOWN_STRATEGIES
     defs = {d["strategy_name"] for d in STRATEGY_REGISTRY.list_definitions()}
     assert defs == KNOWN_STRATEGIES
@@ -65,7 +65,7 @@ def test_multi_timeframe_trend_and_quality_gates() -> None:
         "BULLISH",
     )
     assert bias == "BULLISH"
-    assert "ema_ribbon=BULLISH" in ev
+    assert "indicator_family=BULLISH(ema_ribbon+supertrend)" in ev
 
     bias_bear, _ = evaluate_timeframe_bias(
         {"ema_ribbon_alignment": "BEARISH", "supertrend_direction": -1},
@@ -83,8 +83,10 @@ def test_multi_timeframe_trend_and_quality_gates() -> None:
         timeframe="5m",
         daily_features={"ema_ribbon_alignment": "BULLISH"},
         htf_features={"ema_ribbon_alignment": "BULLISH"},
-        market_context={"volatility_regime": "NORMAL_VOLATILITY", "event_risk": "LOW"},
+        features_5m={"ema_ribbon_alignment": "BULLISH"},
+        market_context={"as_of": valid_bar.candle_close_time, "volatility_regime": "NORMAL_VOLATILITY", "event_risk": "LOW"},
         gates=cfg.quality_gates,
+        as_of=valid_bar.candle_close_time,
     )
     assert passed is True
     assert reasons == []
@@ -92,10 +94,12 @@ def test_multi_timeframe_trend_and_quality_gates() -> None:
     passed_ext, reasons_ext = check_mandatory_quality_gates(
         bar=valid_bar,
         timeframe="5m",
-        daily_features={},
-        htf_features={},
-        market_context={"volatility_regime": "EXTREME_VOLATILITY", "event_risk": "CRITICAL"},
+        daily_features={"ema_ribbon_alignment": "BULLISH"},
+        htf_features={"ema_ribbon_alignment": "BULLISH"},
+        features_5m={"ema_ribbon_alignment": "BULLISH"},
+        market_context={"as_of": valid_bar.candle_close_time, "volatility_regime": "EXTREME_VOLATILITY", "event_risk": "CRITICAL"},
         gates=cfg.quality_gates,
+        as_of=valid_bar.candle_close_time,
     )
     assert passed_ext is False
     assert "BLOCKED_EXTREME_VOLATILITY" in reasons_ext
@@ -113,8 +117,9 @@ def test_multi_timeframe_trend_and_quality_gates() -> None:
     passed_bad, reasons_bad = check_mandatory_quality_gates(
         bar=bad_bar,
         timeframe="5m",
-        daily_features={},
-        htf_features={},
+        daily_features={"ema_ribbon_alignment": "BULLISH"},
+        htf_features={"ema_ribbon_alignment": "BULLISH"},
+        features_5m={"ema_ribbon_alignment": "BULLISH"},
         market_context=None,
         gates=cfg.quality_gates,
     )
@@ -155,7 +160,7 @@ def test_5m_entry_confirmation_and_conflict_resolution() -> None:
     dec, winner, reasons = resolve_strategy_conflicts([c_bull, c_bear])
     assert dec == "NO_TRADE"
     assert winner is None
-    assert any("CONFLICTING_BULLISH_AND_BEARISH_STRATEGIES" in r for r in reasons)
+    assert any("CONFLICTING_BULLISH_AND_BEARISH_CANDIDATES" in r for r in reasons)
 
     c_bull_2 = StrategyCandidate(
         strategy_name="TREND_PULLBACK",
@@ -226,13 +231,14 @@ def test_engine_generates_buy_ce_and_respects_cooldown() -> None:
         htf_structure_fn=lambda _: "BULLISH",
         setups_fn=lambda _: [
             {
+                "id": 101,
                 "setup_type": "OPENING_RANGE_BREAKOUT",
                 "direction": "BULLISH",
                 "status": "CONFIRMED",
                 "quality_score": 0.85,
             }
         ],
-        market_context_fn=lambda _: {"volatility_regime": "NORMAL_VOLATILITY", "event_risk": "LOW"},
+        market_context_fn=lambda ts: {"as_of": ts, "volatility_regime": "NORMAL_VOLATILITY", "event_risk": "LOW"},
     )
     assert len(signals) == 1
     assert signals[0].decision == "BUY_CE"
