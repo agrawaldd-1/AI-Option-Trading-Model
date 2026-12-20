@@ -228,3 +228,14 @@
   - `SPOT_RESEARCH_BASELINE` (`job_id=7`): `89,775` bars → `15,097` signals (`BUY_CE=7,941`, `BUY_PE=7,156`, `NO_TRADE=74,678`), `23,070` unique source episodes consumed, `166,658` duplicate episode suppressions (`106.33s`, `1,874.69 MB` peak RSS).
   - `DERIVATIVES_ENRICHED_RESEARCH` (`job_id=8`): `89,775` bars → `8,916` signals (`BUY_CE=4,603`, `BUY_PE=4,313`, `NO_TRADE=80,859`), `13,359` unique source episodes consumed, `98,617` duplicate episode suppressions (`77.82s`, `1,874.69 MB` peak RSS).
 - Verified `pytest -v` (`124 passed` in `39.91s`), `vitest --run` (`8 test files, 9 tests passed`), and `vite build` (`6.74s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS deferred, and Phase 11 has not started.
+
+
+## Phase 10.3 — Setup Confirmation Availability & 1H Freshness Hotfix (`v1.0.3`)
+- Bumped strategy version to `1.0.3` in `configs/strategies.yaml` (preserving `1.0.0`, `1.0.1`, and `1.0.2` outputs in PostgreSQL) and updated API/frontend defaults to `1.0.3`.
+- Fixed premature setup confirmation leakage in `historical_replay.py` (`func.greatest(DetectedSetup.available_at, DetectedSetup.confirmed_at)`) and `evaluators.py` (`available_at <= as_of` and `confirmed_at <= as_of`), preserving both timestamps separately.
+- Fixed previous-session 1H freshness check in `data_quality_filters.py` (`as_of_ist.time() >= time(10, 20)` instead of separate hour/minute checks).
+- Added regression tests (`test_setup_confirmation_leakage_blocked_before_confirmed_at` and `test_previous_session_1h_freshness_cutoffs` covering `10:15`, `10:20`, `11:00`, and `14:05 IST`).
+- Recomputed NIFTY `v1.0.3` (`quality_audit_status="PASSED"`, `decision_reconciliation_passed=true`, `pg_delta_mb=151.41 MB`):
+  - `SPOT_RESEARCH_BASELINE` (`job_id=9`): `89,775` bars → `15,013` signals (`BUY_CE=7,908`, `BUY_PE=7,105`, `NO_TRADE=74,762`), `108.76s`, `1,886.38 MB` peak RSS.
+  - `DERIVATIVES_ENRICHED_RESEARCH` (`job_id=10`): `89,775` bars → `8,876` signals (`BUY_CE=4,592`, `BUY_PE=4,284`, `NO_TRADE=80,899`), `81.89s`, `1,886.38 MB` peak RSS.
+- Verified `pytest -v` (`126 passed` in `55.70s`), `vitest --run` (`8 test files, 9 tests passed`), and `vite build` (`7.07s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS deferred, and Phase 11 has not started.

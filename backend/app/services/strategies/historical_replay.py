@@ -310,12 +310,14 @@ def run_strategy_historical_replay(
 
             return _fn
 
-        # Load Phase 6.1 15M confirmed setups (strictly causal by available_at/confirmed_at <= ts, VALID only)
-        avail_col = func.coalesce(DetectedSetup.available_at, DetectedSetup.confirmed_at)
+        # Load Phase 6.1 15M confirmed setups (strictly causal by greatest(available_at, confirmed_at) <= ts, VALID only)
+        avail_col = func.greatest(DetectedSetup.available_at, DetectedSetup.confirmed_at)
         st_stmt = (
             select(
                 DetectedSetup.id,
                 avail_col,
+                DetectedSetup.confirmed_at,
+                DetectedSetup.available_at,
                 DetectedSetup.setup_name,
                 DetectedSetup.direction,
                 DetectedSetup.data_quality,
@@ -339,13 +341,15 @@ def run_strategy_historical_replay(
         st_objs = [
             {
                 "id": r[0],
-                "confirmed_at": r[1],
-                "setup_type": r[2],
-                "direction": r[3],
-                "quality_score": 0.75 if r[4] == "VALID" else 0.5,
-                "invalidation_level": r[5],
-                "expired_at": r[6],
-                "invalidated_at": r[7],
+                "confirmation_available_at": r[1],
+                "confirmed_at": r[2],
+                "available_at": r[3],
+                "setup_type": r[4],
+                "direction": r[5],
+                "quality_score": 0.75 if r[6] == "VALID" else 0.5,
+                "invalidation_level": r[7],
+                "expired_at": r[8],
+                "invalidated_at": r[9],
                 "timeframe": cfg.setup_timeframe,
                 "status": "CONFIRMED",
             }

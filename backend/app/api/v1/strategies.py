@@ -103,7 +103,7 @@ def get_strategy_definitions() -> dict[str, Any]:
 @router.get("/active")
 def get_active_signals(
     underlying: str = "NIFTY",
-    strategy_version: str = "1.0.2",
+    strategy_version: str = "1.0.3",
     research_profile: str | None = None,
     dataset_version: str | None = None,
     as_of_timestamp: datetime | None = None,
@@ -135,7 +135,7 @@ def get_signal_history(
     underlying: str = "NIFTY",
     strategy_name: str | None = None,
     decision: str | None = None,
-    strategy_version: str = "1.0.2",
+    strategy_version: str = "1.0.3",
     research_profile: str | None = None,
     dataset_version: str | None = None,
     as_of_timestamp: datetime | None = None,
@@ -170,7 +170,7 @@ def get_signal_history(
 @router.get("/summary")
 def get_strategy_summary(
     underlying: str = "NIFTY",
-    strategy_version: str = "1.0.2",
+    strategy_version: str = "1.0.3",
     research_profile: str | None = None,
     dataset_version: str | None = None,
     as_of_timestamp: datetime | None = None,

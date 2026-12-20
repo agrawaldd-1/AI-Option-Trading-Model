@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from app.market_data.services.trading_calendar import is_nse_trading_day
@@ -51,7 +51,7 @@ def _validate_feature_block(
             elif allow_prev_session_close_morning:
                 # Allow previous trading session's 15:30 IST bar before first 1H bar closes (10:15 IST)
                 td_diff = _trading_days_between(f_ist.date(), as_of_ist.date())
-                if td_diff > 1 or (td_diff == 1 and as_of_ist.hour >= 10 and as_of_ist.minute >= 20):
+                if td_diff > 1 or (td_diff == 1 and as_of_ist.time() >= time(10, 20)):
                     return [f"STALE_{label}_CONTEXT"]
             else:
                 return [f"STALE_{label}_CONTEXT"]

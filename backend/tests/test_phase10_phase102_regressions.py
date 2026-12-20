@@ -197,3 +197,58 @@ def test_multi_cutoff_prefix_parity_and_future_mutation_invariance() -> None:
             market_context_fn=lambda ts: {"as_of": ts, "volatility_regime": "NORMAL_VOLATILITY", "event_risk": "LOW"},
         )
         assert [s.signal_uid for s in pref_sigs] == [s.signal_uid for s in full_sigs if s.available_at <= cutoff]
+
+
+def test_setup_confirmation_leakage_blocked_before_confirmed_at() -> None:
+    cfg = load_strategies_config()
+    bar_1005 = _bar(10, 10, 0, 24000.0, 24030.0, 23995.0, 24025.0)   # closes 10:05 IST
+    bar_1015 = _bar(10, 10, 10, 24025.0, 24055.0, 24020.0, 24050.0)  # closes 10:15 IST
+    ts_1000 = datetime(2025, 3, 10, 10, 0, tzinfo=IST).astimezone(timezone.utc)
+    ts_1015 = datetime(2025, 3, 10, 10, 15, tzinfo=IST).astimezone(timezone.utc)
+    setup = {
+        "id": 505,
+        "setup_type": "GAP_UP_REVERSAL",
+        "direction": "BULLISH",
+        "status": "CONFIRMED",
+        "available_at": ts_1000,
+        "confirmed_at": ts_1015,
+        "quality_score": 0.85,
+    }
+    sigs, _ = scan_strategy_signals(
+        bars_5m=[bar_1005, bar_1015],
+        config=cfg,
+        daily_features_fn=lambda _: {"ema_ribbon_alignment": "BULLISH", "supertrend_direction": 1},
+        htf_features_fn=lambda _: {"ema_ribbon_alignment": "BULLISH", "supertrend_direction": 1},
+        features_5m_fn=lambda _: {"ema_ribbon_alignment": "BULLISH"},
+        setups_fn=lambda _: [setup],
+        market_context_fn=lambda ts: {"as_of": ts, "volatility_regime": "NORMAL_VOLATILITY", "event_risk": "LOW"},
+    )
+    assert len(sigs) == 1
+    assert sigs[0].available_at == ts_1015
+
+
+def test_previous_session_1h_freshness_cutoffs() -> None:
+    cfg = load_strategies_config()
+    prev_close = datetime(2025, 3, 7, 15, 30, tzinfo=IST).astimezone(timezone.utc)  # Friday 15:30 IST
+    htf_prev = {"_available_at": prev_close, "_quality_status": "VALID", "ema_ribbon_alignment": "BULLISH"}
+
+    for hh, mm, expected_ok in [(10, 15, True), (10, 20, False), (11, 0, False), (14, 5, False)]:
+        close_ist = datetime(2025, 3, 10, hh, mm, tzinfo=IST)
+        open_ist = close_ist - timedelta(minutes=5)
+        bar = _bar(10, open_ist.hour, open_ist.minute, 24000.0, 24030.0, 23995.0, 24025.0)  # Monday closes at hh:mm IST
+        as_of = bar.candle_close_time
+        ok, reasons = check_mandatory_quality_gates(
+            bar=bar,
+            timeframe="5m",
+            daily_features={"_available_at": prev_close, "_quality_status": "VALID", "ema_ribbon_alignment": "BULLISH"},
+            htf_features=htf_prev,
+            features_5m={"_available_at": as_of, "_quality_status": "VALID", "ema_ribbon_alignment": "BULLISH"},
+            market_context={"as_of": as_of, "data_quality": "COMPLETE", "volatility_regime": "NORMAL_VOLATILITY"},
+            gates=cfg.quality_gates,
+            research_profile="SPOT_RESEARCH_BASELINE",
+            research_profiles=cfg.research_profiles,
+            as_of=as_of,
+        )
+        assert ok is expected_ok, f"Failed at {hh:02d}:{mm:02d}: ok={ok}, reasons={reasons}"
+        if not expected_ok:
+            assert "STALE_1H_CONTEXT" in reasons

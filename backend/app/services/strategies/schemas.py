@@ -10,7 +10,7 @@ class StrategyDefinition:
     strategy_name: str
     category: str
     description: str
-    version: str = "1.0.2"
+    version: str = "1.0.3"
 
 
 @dataclass
@@ -58,7 +58,7 @@ class ResearchSignalRecord:
     conflicting_evidence: list[str] = field(default_factory=list)
     rejection_reasons: list[str] = field(default_factory=list)
     metadata_json: dict[str, Any] = field(default_factory=dict)
-    strategy_version: str = "1.0.2"
+    strategy_version: str = "1.0.3"
     configuration_hash: str = ""
     dataset_version: str = "v1"
     confidence_probability: None = None

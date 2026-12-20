@@ -41,7 +41,7 @@ def _make_bar(
 
 def test_strategy_config_and_registry_have_all_nine_strategies() -> None:
     cfg = load_strategies_config()
-    assert cfg.version == "1.0.2"
+    assert cfg.version == "1.0.3"
     assert set(cfg.strategies.keys()) == KNOWN_STRATEGIES
     defs = {d["strategy_name"] for d in STRATEGY_REGISTRY.list_definitions()}
     assert defs == KNOWN_STRATEGIES

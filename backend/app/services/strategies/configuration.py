@@ -78,7 +78,7 @@ KNOWN_STRATEGIES = frozenset({
 
 class StrategiesConfig(BaseModel):
     model_config = {"extra": "forbid"}
-    version: str = "1.0.2"
+    version: str = "1.0.3"
     underlying: str = "NIFTY"
     source_versions: StrategySourceVersionsConfig = Field(default_factory=StrategySourceVersionsConfig)
     primary_timeframe: str = "5m"

@@ -72,6 +72,7 @@ def _evaluate_setup_based_strategy(
     allow_ct = bool(rule.get("allow_countertrend_neutral_htf", False))
     vol_regime = (ctx.get("market_context") or {}).get("volatility_regime", "UNCERTAIN")
     priority = int(rule.get("priority", 5))
+    as_of = ctx.get("as_of")
 
     candidates: list[StrategyCandidate] = []
     for direction in ("BULLISH", "BEARISH"):
@@ -82,6 +83,10 @@ def _evaluate_setup_based_strategy(
             and s.get("status") == "CONFIRMED"
             and s.get("direction") == direction
             and (s.get("quality_score") or 0.0) >= min_q
+            and (as_of is None or (
+                (s.get("available_at") is None or s["available_at"] <= as_of)
+                and (s.get("confirmed_at") is None or s["confirmed_at"] <= as_of)
+            ))
         ]
         if not matching:
             continue

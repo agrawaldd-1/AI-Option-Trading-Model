@@ -188,6 +188,7 @@ def scan_strategy_signals(
 
         eval_ctx = {
             "bar": bar,
+            "as_of": as_of,
             "daily_trend": daily_trend,
             "htf_bias": htf_bias,
             "active_setups": setups,
