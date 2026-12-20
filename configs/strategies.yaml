@@ -1,0 +1,92 @@
+version: "1.0.0"
+underlying: "NIFTY"
+source_versions:
+  features: "1.0.1"
+  candlestick_patterns: "1.0.0"
+  market_structure: "1.0.1"
+  intraday_setups: "1.0.1"
+  chart_patterns: "1.0.1"
+  options_analysis: "1.0.1"
+  volatility: "1.0.1"
+
+primary_timeframe: "5m"
+setup_timeframe: "15m"
+htf_bias_timeframe: "1h"
+daily_trend_timeframe: "1d"
+
+session_policy:
+  strict_intraday_expiry_ist: "15:30"
+  signal_ttl_bars: 6
+  cooldown_bars_same_direction: 3
+
+quality_gates:
+  require_valid_bar: true
+  require_daily_and_1h_context: false
+  block_on_extreme_volatility: true
+  block_on_critical_event_risk: true
+  allow_htf_neutral_for_countertrend: false
+
+strategies:
+  OPENING_RANGE_BREAKOUT:
+    enabled: true
+    category: "BREAKOUT"
+    setup_types: ["OPENING_RANGE_BREAKOUT"]
+    require_htf_alignment: true
+    require_5m_confirmation: true
+    min_setup_quality: 0.40
+  PDH_PDL_BREAKOUT:
+    enabled: true
+    category: "BREAKOUT"
+    setup_types: ["PDH_BREAKOUT", "PDL_BREAKDOWN"]
+    require_htf_alignment: true
+    require_5m_confirmation: true
+    min_setup_quality: 0.40
+  BREAKOUT_RETEST:
+    enabled: true
+    category: "CONTINUATION"
+    setup_types: ["BREAKOUT_RETEST"]
+    require_htf_alignment: true
+    require_5m_confirmation: true
+    min_setup_quality: 0.40
+  TREND_PULLBACK:
+    enabled: true
+    category: "TREND"
+    setup_types: ["TREND_PULLBACK"]
+    require_htf_alignment: true
+    require_5m_confirmation: true
+    min_setup_quality: 0.40
+  FALSE_BREAKOUT_REVERSAL:
+    enabled: true
+    category: "REVERSAL"
+    setup_types: ["FALSE_BREAKOUT"]
+    require_htf_alignment: false
+    require_5m_confirmation: true
+    min_setup_quality: 0.45
+  CHART_PATTERN_BREAKOUT:
+    enabled: true
+    category: "PATTERN"
+    setup_types: []
+    require_htf_alignment: true
+    require_5m_confirmation: true
+    min_setup_quality: 0.50
+  GAP_FADE_OR_CONTINUATION:
+    enabled: true
+    category: "GAP"
+    setup_types: ["GAP_FILL", "GAP_UP_REVERSAL", "GAP_DOWN_REVERSAL"]
+    require_htf_alignment: false
+    require_5m_confirmation: true
+    min_setup_quality: 0.40
+  CPR_PIVOT_REACTION:
+    enabled: true
+    category: "MEAN_REVERSION"
+    setup_types: ["CPR_BREAKOUT", "PDC_REJECTION", "PIVOT_POINT_REJECTION"]
+    require_htf_alignment: false
+    require_5m_confirmation: true
+    min_setup_quality: 0.40
+  RANGE_BREAKOUT:
+    enabled: true
+    category: "BREAKOUT"
+    setup_types: ["RANGE_BREAKOUT"]
+    require_htf_alignment: true
+    require_5m_confirmation: true
+    min_setup_quality: 0.40

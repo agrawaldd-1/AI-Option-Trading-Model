@@ -7,6 +7,7 @@ import MarketIntelligence from "./pages/MarketIntelligence";
 import MarketStructure from "./pages/MarketStructure";
 import OptionsChain from "./pages/OptionsChain";
 import PatternAnalysis from "./pages/PatternAnalysis";
+import StrategyEngine from "./pages/StrategyEngine";
 import TechnicalAnalysis from "./pages/TechnicalAnalysis";
 
 export default function App() {
@@ -22,6 +23,7 @@ export default function App() {
           <Route path="/chart-patterns" element={<ChartPatterns />} />
           <Route path="/options" element={<OptionsChain />} />
           <Route path="/intelligence" element={<MarketIntelligence />} />
+          <Route path="/strategies" element={<StrategyEngine />} />
         </Routes>
       </MainLayout>
     </BrowserRouter>

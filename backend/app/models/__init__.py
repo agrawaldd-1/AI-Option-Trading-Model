@@ -75,6 +75,13 @@ from app.models.setups import (
     SetupDetectionJob,
     SetupLifecycleEvent,
 )
+from app.models.strategies import (
+    StrategyComputationJob,
+    StrategyDefinitionModel,
+    StrategyQualityReport,
+    StrategySignal,
+    StrategySignalLifecycleEvent,
+)
 
 __all__ = [
     "Instrument",

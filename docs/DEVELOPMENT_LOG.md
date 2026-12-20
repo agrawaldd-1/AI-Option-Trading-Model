@@ -191,3 +191,14 @@
   - `15m`: `29,947` snaps, `rv_avail=29,927` (20 warmup), `iv_rv=17,847`, `1,626` regime events (`14.38s`, `722.29 MB`).
   - `5m`: `89,775` snaps, `rv_avail=89,755` (20 warmup), `iv_rv=53,475`, `4,217` regime events (`50.56s`, `1,943.48 MB`).
 - Verified `pytest -v` (`107 passed`), `vitest --run` (`7 test files, 8 tests passed`), and `vite build` (`5.97s`).
+
+
+## Phase 10 — Rule-Based Strategy Engine (`v1.0.0`)
+- Implemented Phase 10 modules in `backend/app/services/strategies/` configured via `configs/strategies.yaml` (`version: "1.0.0"`), consuming pinned upstream outputs (`features=1.0.1`, `candlestick_patterns=1.0.0`, `market_structure=1.0.1`, `intraday_setups=1.0.1`, `chart_patterns=1.0.1`, `options_analysis=1.0.1`, `volatility=1.0.1`).
+- Generated and applied Alembic migration `fffb4d37dfb7` for 5 Phase 10 PostgreSQL tables (`strategy_definitions`, `strategy_signals`, `strategy_signal_lifecycle_events`, `strategy_computation_jobs`, `strategy_quality_reports`).
+- Executed full NIFTY `5m` historical strategy replay (`job_id=3`, `job_status="COMPLETED"`, `processed_bars=89,775`):
+  - `signals_generated=20,521` (`BUY_CE=10,988`, `BUY_PE=9,533`), with all 9 strategies active (`OPENING_RANGE_BREAKOUT`: `312 CE / 280 PE`, `PDH_PDL_BREAKOUT`: `266 CE / 137 PE`, `BREAKOUT_RETEST`: `21 CE / 9 PE`, `TREND_PULLBACK`: `2,026 CE / 1,269 PE`, `FALSE_BREAKOUT_REVERSAL`: `3,713 CE / 2,840 PE`, `CHART_PATTERN_BREAKOUT`: `2,114 CE / 1,552 PE`, `GAP_FADE_OR_CONTINUATION`: `1,098 CE / 1,692 PE`, `CPR_PIVOT_REACTION`: `1,335 CE / 1,677 PE`, `RANGE_BREAKOUT`: `103 CE / 77 PE`).
+  - `quality_audit_status="PASSED"` (`duplicate_signals=0`, `timestamp_violations=0`, `missing_evidence_count=0`).
+  - Benchmark: `90.48s`, `1,281.03 MB` traced peak memory (`4,102.46 MB` RSS), `25.75 MB` PostgreSQL storage delta.
+- Added `/api/v1/strategies/*` endpoints and frontend `/strategies` (`StrategyEngine.jsx`) with `execution_authorized=false` and `confidence_probability=null`.
+- Verified `pytest -v` (`114 passed` in `45.29s`), `vitest --run` (`8 test files, 9 tests passed`), and `vite build` (`5.61s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS deferred, and Phase 11 has not started.
