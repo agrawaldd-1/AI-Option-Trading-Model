@@ -56,8 +56,8 @@ def test_numeric_bos_choch_and_numeric_vix_pct_change() -> None:
 
 def test_empty_splits_fail_leakage_audit_and_config_is_v101() -> None:
     cfg = load_ml_config()
-    assert cfg.version == "1.0.1"
-    assert cfg.dataset_version == "dataset_v1.0.1"
+    assert cfg.version == "1.1.0"
+    assert cfg.dataset_version == "dataset_v1.1.0"
 
     empty_res = audit_ml_leakage(splits={}, feature_cols=["ret_1_5m"])
     assert empty_res["leakage_status"] == "FAILED"

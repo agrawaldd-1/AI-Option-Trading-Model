@@ -1,0 +1,170 @@
+{
+  "quality_status": "PASSED",
+  "row_count": 79764,
+  "duplicate_timestamps": 0,
+  "missing_required_columns": {},
+  "infinite_required_columns": {},
+  "infinite_optional_columns": {},
+  "constant_columns": [
+    "vwap_available_flag"
+  ],
+  "optional_missing_rates": {
+    "ret_3_5m": 0.0149,
+    "ret_6_5m": 0.0597,
+    "ret_12_5m": 0.1492,
+    "breadth_advance_count": 0.0,
+    "breadth_decline_count": 0.0,
+    "breadth_unchanged_count": 0.0,
+    "breadth_ad_ratio": 0.0,
+    "breadth_momentum_3": 0.0299,
+    "breadth_pct_above_ema20": 0.0,
+    "breadth_pct_above_ema50": 0.0,
+    "breadth_pct_pos_5m": 0.0,
+    "breadth_pct_pos_15m": 0.015,
+    "breadth_pct_pos_30m": 0.0597,
+    "breadth_confirming_nifty_pct": 0.0,
+    "breadth_divergence_score": 0.015,
+    "breadth_valid_coverage_ratio": 0.0,
+    "sec_auto_ret_5m": 0.0001,
+    "sec_auto_ret_15m": 0.0151,
+    "sec_auto_ret_30m": 0.0599,
+    "sec_auto_rel_ret_15m": 0.0151,
+    "sec_bank_ret_5m": 0.0001,
+    "sec_bank_ret_15m": 0.0151,
+    "sec_bank_ret_30m": 0.0599,
+    "sec_bank_rel_ret_15m": 0.0151,
+    "sec_fmcg_ret_5m": 0.0001,
+    "sec_fmcg_ret_15m": 0.0151,
+    "sec_fmcg_ret_30m": 0.0599,
+    "sec_fmcg_rel_ret_15m": 0.0151,
+    "sec_it_ret_5m": 0.0001,
+    "sec_it_ret_15m": 0.0151,
+    "sec_it_ret_30m": 0.0599,
+    "sec_it_rel_ret_15m": 0.0151,
+    "sec_metal_ret_5m": 0.0001,
+    "sec_metal_ret_15m": 0.0151,
+    "sec_metal_ret_30m": 0.0599,
+    "sec_metal_rel_ret_15m": 0.0151,
+    "sec_cross_agreement_5m": 0.0001,
+    "sec_cross_agreement_15m": 0.0151,
+    "sec_strength_dispersion_15m": 0.0151,
+    "sec_leader_ret_15m": 0.0151,
+    "sec_laggard_ret_15m": 0.0151,
+    "sec_leader_laggard_spread_15m": 0.0151,
+    "sec_momentum_accel": 0.0599,
+    "sec_divergence_vs_nifty": 0.0151,
+    "dir_atr_norm_ret_3_5m": 0.0149,
+    "dir_atr_norm_ret_6_5m": 0.0597,
+    "dir_return_persistence_6": 0.0597
+  },
+  "high_correlation_pairs": [
+    {
+      "feature_a": "minutes_since_open",
+      "feature_b": "minutes_until_close",
+      "abs_corr": 1.0
+    },
+    {
+      "feature_a": "minutes_since_open",
+      "feature_b": "session_progress",
+      "abs_corr": 1.0
+    },
+    {
+      "feature_a": "minutes_until_close",
+      "feature_b": "session_progress",
+      "abs_corr": 1.0
+    },
+    {
+      "feature_a": "ret_1_5m",
+      "feature_b": "log_ret_1_5m",
+      "abs_corr": 1.0
+    },
+    {
+      "feature_a": "breadth_advance_count",
+      "feature_b": "breadth_pct_pos_5m",
+      "abs_corr": 0.9998
+    },
+    {
+      "feature_a": "sec_strength_dispersion_15m",
+      "feature_b": "sec_leader_laggard_spread_15m",
+      "abs_corr": 0.9925
+    },
+    {
+      "feature_a": "breadth_decline_count",
+      "feature_b": "breadth_pct_pos_5m",
+      "abs_corr": 0.9846
+    },
+    {
+      "feature_a": "breadth_advance_count",
+      "feature_b": "breadth_decline_count",
+      "abs_corr": 0.9834
+    },
+    {
+      "feature_a": "cci_20",
+      "feature_b": "bb_pct_b_5m",
+      "abs_corr": 0.9801
+    },
+    {
+      "feature_a": "rsi_14",
+      "feature_b": "kc_position_5m",
+      "abs_corr": 0.968
+    },
+    {
+      "feature_a": "cp_max_geometry_score",
+      "feature_b": "cp_nearest_invalidation_pct",
+      "abs_corr": 0.9673
+    }
+  ],
+  "high_correlation_pair_count": 11,
+  "class_distribution": {
+    "SIDEWAYS": 58193,
+    "DOWN": 10957,
+    "UP": 10614
+  },
+  "missing_classes": [],
+  "reconciliation_passed": true,
+  "purge_exclusions": 0,
+  "embargo_exclusions": 18,
+  "split_stability": {
+    "reference_split": "train",
+    "comparisons": {
+      "validation": {
+        "shifted_feature_count_ge_0_5_std": 2,
+        "top_shifted_features": [
+          {
+            "feature": "breadth_valid_coverage_ratio",
+            "std_mean_shift": 0.9939
+          },
+          {
+            "feature": "is_expiry_day",
+            "std_mean_shift": 0.5555
+          }
+        ]
+      },
+      "calibration": {
+        "shifted_feature_count_ge_0_5_std": 5,
+        "top_shifted_features": [
+          {
+            "feature": "vix_close",
+            "std_mean_shift": 1.0548
+          },
+          {
+            "feature": "breadth_valid_coverage_ratio",
+            "std_mean_shift": 0.9908
+          },
+          {
+            "feature": "rv_1d",
+            "std_mean_shift": 0.8118
+          },
+          {
+            "feature": "is_expiry_day",
+            "std_mean_shift": 0.615
+          },
+          {
+            "feature": "rv_1h",
+            "std_mean_shift": 0.5955
+          }
+        ]
+      }
+    }
+  }
+}

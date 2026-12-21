@@ -43,6 +43,8 @@ class FeatureGroupsConfig(BaseModel):
     derivatives: bool = True
     session_context: bool = True
     market_breadth: bool = False
+    sector_participation: bool = False
+    directional_price: bool = False
 
 
 class MLResearchProfileConfig(BaseModel):
@@ -50,6 +52,7 @@ class MLResearchProfileConfig(BaseModel):
     enabled: bool = True
     description: str = ""
     require_derivatives: bool = False
+    require_directional_enrichment: bool = False
     require_live_feed: bool = False
 
 

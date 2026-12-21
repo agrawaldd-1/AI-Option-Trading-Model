@@ -22,6 +22,9 @@ from app.services.ml.feature_registry import build_feature_registry
 from app.services.ml.features.derivatives import extract_derivatives_features
 from app.services.ml.features.patterns import extract_pattern_features
 from app.services.ml.features.price import extract_price_features
+from app.services.ml.features.breadth import precompute_universe_breadth_matrix
+from app.services.ml.features.directional import extract_directional_price_features
+from app.services.ml.features.sector import precompute_sector_participation_matrix
 from app.services.ml.features.session import extract_session_features
 from app.services.ml.features.setups import extract_setup_features
 from app.services.ml.features.structure import extract_structure_features
@@ -52,9 +55,16 @@ def assemble_point_in_time_dataset(
 
     prof = config.research_profiles[research_profile]
     include_deriv = prof.require_derivatives
-    reg = build_feature_registry(include_derivatives=include_deriv, schema_version=config.feature_schema_version)
+    include_dir = prof.require_directional_enrichment
+    reg = build_feature_registry(
+        include_derivatives=include_deriv,
+        include_directional=include_dir,
+        schema_version=config.feature_schema_version,
+    )
     required_cols = [f.feature_name for f in reg if f.required]
     optional_cols = [f.feature_name for f in reg if not f.required]
+    breadth_cols = [f.feature_name for f in reg if f.source_module == "ml.features.breadth"]
+    sector_cols = [f.feature_name for f in reg if f.source_module == "ml.features.sector"]
 
     # 1. Load valid NIFTY 5M bars
     c_rows = list(
@@ -305,6 +315,61 @@ def assemble_point_in_time_dataset(
     rv1h_av, rv1h_vals, _ = _load_rv("1h")
     rv1d_av, rv1d_vals, _ = _load_rv("1d")
 
+    # 5b. Load causal available-stock-universe breadth & sector indices (only if include_dir)
+    breadth_df = pd.DataFrame()
+    sector_df = pd.DataFrame()
+    eq_count = 0
+    sec_syms: list[str] = []
+    if include_dir and bars:
+        nifty_closes_s = pd.Series(
+            [b.close for b in bars],
+            index=pd.DatetimeIndex([b.candle_close_time for b in bars]),
+            dtype="float64",
+        )
+        eq_rows = list(
+            db.execute(
+                select(Instrument.symbol, MarketCandle.timestamp, MarketCandle.close)
+                .join(Instrument, MarketCandle.instrument_id == Instrument.id)
+                .where(
+                    Instrument.instrument_type == "EQUITY",
+                    MarketCandle.timeframe == "5m",
+                    MarketCandle.quality_status == "VALID",
+                )
+            ).all()
+        )
+        if eq_rows:
+            eq_raw = pd.DataFrame(eq_rows, columns=["symbol", "ts", "close"])
+            eq_raw["close_time"] = pd.to_datetime(eq_raw["ts"], utc=True) + pd.Timedelta(minutes=5)
+            stock_closes = eq_raw.pivot_table(index="close_time", columns="symbol", values="close", aggfunc="last").sort_index()
+            eq_count = len(stock_closes.columns)
+            breadth_df = precompute_universe_breadth_matrix(
+                stock_closes=stock_closes,
+                nifty_closes=nifty_closes_s,
+                total_universe_count=eq_count,
+            )
+
+        target_sec_syms = ["NSE:NIFTY_AUTO", "NSE:NIFTY_BANK", "NSE:NIFTY_FMCG", "NSE:NIFTY_IT", "NSE:NIFTY_METAL"]
+        sec_rows = list(
+            db.execute(
+                select(Instrument.symbol, MarketCandle.timestamp, MarketCandle.close)
+                .join(Instrument, MarketCandle.instrument_id == Instrument.id)
+                .where(
+                    Instrument.symbol.in_(target_sec_syms),
+                    MarketCandle.timeframe == "5m",
+                    MarketCandle.quality_status == "VALID",
+                )
+            ).all()
+        )
+        if sec_rows:
+            sec_raw = pd.DataFrame(sec_rows, columns=["symbol", "ts", "close"])
+            sec_raw["close_time"] = pd.to_datetime(sec_raw["ts"], utc=True) + pd.Timedelta(minutes=5)
+            sector_closes = sec_raw.pivot_table(index="close_time", columns="symbol", values="close", aggfunc="last").sort_index()
+            sec_syms = sorted(sector_closes.columns.tolist())
+            sector_df = precompute_sector_participation_matrix(
+                sector_closes=sector_closes,
+                nifty_closes=nifty_closes_s,
+            )
+
     # 6. Load lagged EOD derivatives (only if include_deriv)
     oca_av: list[datetime] = []
     oca_objs: list[dict[str, Any]] = []
@@ -485,8 +550,10 @@ def assemble_point_in_time_dataset(
         st_win = [s for s in st_objs[st_start:st_end] if (s["expired_at"] is None or s["expired_at"] > as_of) and (s["invalidated_at"] is None or s["invalidated_at"] > as_of)]
 
         feat_dict: dict[str, Any] = {}
-        feat_dict.update(extract_price_features(bars, idx, sess_open, sess_high, sess_low, gap_pct))
-        feat_dict.update(extract_technical_features(f_5m, f_15m, f_1h, f_1d, bar.close))
+        price_feats = extract_price_features(bars, idx, sess_open, sess_high, sess_low, gap_pct)
+        tech_feats = extract_technical_features(f_5m, f_15m, f_1h, f_1d, bar.close)
+        feat_dict.update(price_feats)
+        feat_dict.update(tech_feats)
         feat_dict.update(extract_pattern_features(cands_win, cp_win, as_of, bar.close))
         feat_dict.update(
             extract_structure_features(
@@ -501,6 +568,33 @@ def assemble_point_in_time_dataset(
         feat_dict.update(extract_setup_features(st_win))
         feat_dict.update(extract_volatility_features(f_5m, m_ctx, vix_pct_5m, rv_1h, rv_1d, bar.close))
         feat_dict.update(extract_session_features(bar, f_5m))
+        if include_dir:
+            feat_dict.update(
+                extract_directional_price_features(
+                    bars=bars,
+                    idx=idx,
+                    f_5m=f_5m,
+                    tech_feats=tech_feats,
+                    price_feats=price_feats,
+                    vix_pct_change_5m=vix_pct_5m,
+                )
+            )
+            if as_of in breadth_df.index:
+                b_row = breadth_df.loc[as_of]
+                for c in breadth_cols:
+                    v = b_row.get(c) if c in b_row.index else None
+                    feat_dict[c] = float(v) if v is not None and pd.notna(v) else None
+            else:
+                for c in breadth_cols:
+                    feat_dict[c] = None
+            if as_of in sector_df.index:
+                s_row = sector_df.loc[as_of]
+                for c in sector_cols:
+                    v = s_row.get(c) if c in s_row.index else None
+                    feat_dict[c] = float(v) if v is not None and pd.notna(v) else None
+            else:
+                for c in sector_cols:
+                    feat_dict[c] = None
         if include_deriv:
             feat_dict.update(extract_derivatives_features(deriv_ctx, as_of, bar.close))
 
@@ -552,6 +646,12 @@ def assemble_point_in_time_dataset(
         "structure_1d": sds_1d,
         "volatility_5m": mcs_ds,
         "options_eod": oca_ds if include_deriv else None,
+        "directional_enrichment": {
+            "enabled": include_dir,
+            "equity_universe_count": eq_count if include_dir else 0,
+            "sector_indices": sec_syms if include_dir else [],
+            "breadth_definition": "available-stock-universe breadth (not historical NIFTY 50 constituent breadth)" if include_dir else None,
+        },
         "eod_availability_assumption": "18:00 IST assumed (not independently verified historical exchange publication timestamps)",
     }
     h_hash.update(f"config={config.config_hash}:sources={source_identities}".encode("utf-8"))

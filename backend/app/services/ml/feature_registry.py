@@ -4,7 +4,8 @@ from app.services.ml.schemas import MLFeatureDefinitionSpec
 def build_feature_registry(
     *,
     include_derivatives: bool = False,
-    schema_version: str = "1.0.1",
+    include_directional: bool = False,
+    schema_version: str = "1.1.0",
 ) -> list[MLFeatureDefinitionSpec]:
     """Return the complete versioned ML feature registry with provenance, warm-up, and missing policies."""
     specs: list[MLFeatureDefinitionSpec] = []
@@ -105,6 +106,70 @@ def build_feature_registry(
         ["minutes_since_open", "minutes_until_close", "day_of_week", "session_progress", "is_expiry_day"],
         "ml.features.session", "5m", "IST trading session calendar context", "candle_close_time <= t", 0, "REJECT_SAMPLE", True,
     )
+
+    if include_directional:
+        _add(
+            [
+                "breadth_advance_count", "breadth_decline_count", "breadth_unchanged_count",
+                "breadth_ad_ratio", "breadth_momentum_3", "breadth_pct_above_ema20",
+                "breadth_pct_above_ema50", "breadth_pct_pos_5m", "breadth_pct_pos_15m",
+                "breadth_pct_pos_30m", "breadth_confirming_nifty_pct", "breadth_divergence_score",
+                "breadth_valid_coverage_ratio",
+            ],
+            "ml.features.breadth",
+            "5m",
+            "Causal available-stock-universe breadth (57 NSE equities, not NIFTY 50 constituent breadth)",
+            "candle_close_time <= t",
+            50,
+            "PRESERVE_FLAG",
+            False,
+        )
+        sec_per_index_names: list[str] = []
+        for slug in ("auto", "bank", "fmcg", "it", "metal"):
+            sec_per_index_names.extend([
+                f"sec_{slug}_ret_5m",
+                f"sec_{slug}_ret_15m",
+                f"sec_{slug}_ret_30m",
+                f"sec_{slug}_rel_ret_15m",
+            ])
+        _add(
+            sec_per_index_names,
+            "ml.features.sector",
+            "5m",
+            "Causal sector index returns & relative strength vs NIFTY (AUTO, BANK, FMCG, IT, METAL)",
+            "candle_close_time <= t",
+            6,
+            "PRESERVE_FLAG",
+            False,
+        )
+        _add(
+            [
+                "sec_cross_agreement_5m", "sec_cross_agreement_15m", "sec_strength_dispersion_15m",
+                "sec_leader_ret_15m", "sec_laggard_ret_15m", "sec_leader_laggard_spread_15m",
+                "sec_momentum_accel", "sec_divergence_vs_nifty",
+            ],
+            "ml.features.sector",
+            "5m",
+            "Causal cross-sector agreement, dispersion, and leader-laggard spread",
+            "candle_close_time <= t",
+            6,
+            "PRESERVE_FLAG",
+            False,
+        )
+        _add(
+            [
+                "dir_atr_norm_ret_1_5m", "dir_atr_norm_ret_3_5m", "dir_atr_norm_ret_6_5m",
+                "dir_trend_slope_5_21", "dir_return_persistence_6", "dir_body_pressure_3",
+                "dir_vix_nifty_divergence_5m", "dir_mtf_agreement_score",
+            ],
+            "ml.features.directional",
+            "5m",
+            "Causal ATR-normalized returns, slope spread, persistence, body pressure, and MTF agreement",
+            "candle_close_time <= t",
+            21,
+            "PRESERVE_FLAG",
+            False,
+        )
 
     if include_derivatives:
         _add(

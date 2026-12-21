@@ -7,7 +7,16 @@ from app.services.ml.datasets.builder import build_and_export_ml_dataset
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build and export Phase 11A causal ML dataset to Parquet.")
-    parser.add_argument("--profile", default="SPOT_RESEARCH_BASELINE", choices=["SPOT_RESEARCH_BASELINE", "DERIVATIVES_ENRICHED_RESEARCH"])
+    parser.add_argument(
+        "--profile",
+        default="SPOT_RESEARCH_BASELINE",
+        choices=[
+            "SPOT_RESEARCH_BASELINE",
+            "SPOT_DIRECTIONAL_ENRICHED_RESEARCH",
+            "DERIVATIVES_ENRICHED_RESEARCH",
+            "DERIVATIVES_DIRECTIONAL_ENRICHED_RESEARCH",
+        ],
+    )
     parser.add_argument("--horizon", default="15m", choices=["15m", "30m", "60m"])
     parser.add_argument("--git-commit", default=None)
     args = parser.parse_args()

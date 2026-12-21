@@ -35,8 +35,8 @@ def _bar(day: int, hh: int, mm: int, o: float, h: float, l: float, c: float) -> 
 
 def test_ml_config_validation_and_profiles() -> None:
     cfg = load_ml_config()
-    assert cfg.version == "1.0.1"
-    assert cfg.dataset_version == "dataset_v1.0.1"
+    assert cfg.version == "1.1.0"
+    assert cfg.dataset_version == "dataset_v1.1.0"
 
     raw = cfg.model_dump()
     raw["split_policy"]["train_ratio"] = 0.85
@@ -54,7 +54,7 @@ def test_feature_registry_counts() -> None:
     spot_reg = build_feature_registry(include_derivatives=False)
     deriv_reg = build_feature_registry(include_derivatives=True)
     assert len(deriv_reg) == len(spot_reg) + 9
-    assert all(f.schema_version == "1.0.1" for f in deriv_reg)
+    assert all(f.schema_version == "1.1.0" for f in deriv_reg)
 
 
 def test_labels_forward_returns_and_excursions() -> None:
