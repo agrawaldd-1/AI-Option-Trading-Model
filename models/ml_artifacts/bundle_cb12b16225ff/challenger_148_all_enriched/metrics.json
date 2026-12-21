@@ -1,0 +1,74 @@
+{
+  "validation_uncalibrated": {
+    "multiclass_sum": {
+      "movement_ap": 0.4694,
+      "movement_ap_lift": 1.6629,
+      "binary_log_loss": 0.5457,
+      "binary_brier_score": 0.1826,
+      "movement_ece": 0.024,
+      "directional_auc": 0.5123,
+      "prevalence": 0.2823,
+      "baseline_ap": 0.2823,
+      "baseline_log_loss": 0.5951,
+      "baseline_brier": 0.2026,
+      "n_eval_sessions": 178,
+      "session_brier_ci95_low": 0.1737,
+      "session_brier_ci95_high": 0.1935,
+      "session_ap_ci95_low": 0.3857,
+      "session_ap_ci95_high": 0.4356
+    },
+    "binary_lr": {
+      "movement_ap": 0.47,
+      "movement_ap_lift": 1.6649,
+      "binary_log_loss": 0.5455,
+      "binary_brier_score": 0.1826,
+      "movement_ece": 0.0241,
+      "directional_auc": null,
+      "prevalence": 0.2823,
+      "baseline_ap": 0.2823,
+      "baseline_log_loss": 0.5951,
+      "baseline_brier": 0.2026,
+      "n_eval_sessions": 178,
+      "session_brier_ci95_low": 0.1736,
+      "session_brier_ci95_high": 0.1934,
+      "session_ap_ci95_low": 0.3863,
+      "session_ap_ci95_high": 0.4361
+    }
+  },
+  "calibration_review_calibrated": {
+    "multiclass_sum": {
+      "movement_ap": 0.4381,
+      "movement_ap_lift": 1.778,
+      "binary_log_loss": 0.5134,
+      "binary_brier_score": 0.1685,
+      "movement_ece": 0.0451,
+      "directional_auc": null,
+      "prevalence": 0.2464,
+      "baseline_ap": 0.2464,
+      "baseline_log_loss": 0.5584,
+      "baseline_brier": 0.1857,
+      "n_eval_sessions": 48,
+      "session_brier_ci95_low": 0.147,
+      "session_brier_ci95_high": 0.19,
+      "session_ap_ci95_low": 0.2986,
+      "session_ap_ci95_high": 0.3931
+    },
+    "binary_lr": {
+      "movement_ap": 0.4403,
+      "movement_ap_lift": 1.787,
+      "binary_log_loss": 0.5072,
+      "binary_brier_score": 0.1667,
+      "movement_ece": 0.0377,
+      "directional_auc": null,
+      "prevalence": 0.2464,
+      "baseline_ap": 0.2464,
+      "baseline_log_loss": 0.5584,
+      "baseline_brier": 0.1857,
+      "n_eval_sessions": 48,
+      "session_brier_ci95_low": 0.1456,
+      "session_brier_ci95_high": 0.1879,
+      "session_ap_ci95_low": 0.2996,
+      "session_ap_ci95_high": 0.3943
+    }
+  }
+}
