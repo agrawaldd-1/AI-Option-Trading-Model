@@ -64,7 +64,8 @@ All `dataset_v1.0.0`, `dataset_v1.0.1`, and `dataset_v1.1.0` exports remain unto
 | `dataset_v1.1.1_30m_derivatives_directional_051488b9df` | `DERIVATIVES_DIRECTIONAL_ENRICHED_RESEARCH` | `30m` | 89,775 | 47,704 | 42,071 | 157 | PASSED |
 
 ### Parity, Redundancy & Stability (`dataset_v1.1.1`)
-- **Baseline-vs-Directional Parity:** `100%` matched `decision_timestamp`, `movement_label`, and `forward_return` across all 4 splits (`train`, `validation`, `calibration`, `test`) for both `15m` (`83,337` accepted) and `30m` (`79,764` accepted).
+- **Baseline-vs-Directional Parity:** `100%` matched `decision_timestamp`, `movement_label`, `forward_return`, and all `99` baseline feature values across all 4 splits (`train`, `validation`, `calibration`, `test`) for both `15m` (`83,337` accepted) and `30m` (`79,764` accepted).
+- **Export Sanity Check (All 6 `dataset_v1.1.1` Datasets):** `60/60` `checksums.sha256` entries verified; `spot_close > 0` and finite across all splits; `0` off-grid 5m times (`09:15–15:25` IST, `minute % 5 == 0`). Only 3 approved NSE full-day special sessions (`2024-01-20`, `2025-02-01`, `2026-02-01`) appear as non-weekday dates in NIFTY exports (`210` of `83,337` rows); existing `dataset_v1.1.1` exports preserved.
 - **Leakage Audit:** `0` availability violations (including directional equity/sector/VIX `candle_close_time <= t` in `max_source_available_at`), `0` chronological violations, `0` split overlaps, `0` purge boundary violations.
 - **Train-Only Redundancy Audit:** `12` high-correlation pairs (`|r| >= 0.95`) identified strictly on the `train` split (never inspecting `test`).
 - **Colab Ablation Notebook:** `notebooks/nifty_options_ai_directional_ablation.ipynb` (`15m` and `30m` horizons, Top-20 LR baseline, breadth-only, sector-only, directional-price, and combined ablation with `INDEPENDENT_HOLDOUT_PENDING`).
