@@ -312,3 +312,8 @@
 - Hardened inference validation (`MISSING_TIMESTAMPS`, `MISSING_CANONICAL_SCHEMA`, `MISSING_FEATURE_PROVENANCE`, complete probability array/class-order checks) and strategy integration duplicate/profile/version checks.
 - Added standalone minimal Colab cell in `notebooks/nifty_options_ai_movement_finalization.ipynb` for 3-fold `oof_99_baseline_binary.parquet` + `inference_parity_fixtures.json`.
 - Isolated `backend/tests/test_phase11_phase11c1_registration_and_integration.py` in a rolled-back DB transaction (removing prefix deletion).
+
+## Phase 11C.2 — Actual Inference Parity & OOF Strategy Validation
+- Verified `oof_99_baseline_binary.parquet` (`22,540` rows, SHA-256 `4bacce30243c014c4bef19f79b82a4e1a7722dff68e39da42fc39ddf322b36ab`) and `inference_parity_fixtures.json` (`10` fixtures, `99` features, SHA-256 `0fc9edb15cf3cd1fa55562fb468c855cd62c6c609c6378a1decb2cfba2de4873`).
+- Unified training and inference on `assemble_point_in_time_dataset(..., target_timestamps=...)` (`backend/app/services/ml/point_in_time.py`), corrected `decision_timestamp` (candle start) vs `available_at` (candle close) semantics in `predict_research_probabilities`, and verified `max_model_prob_abs_error = 4.82e-07` and `max_feature_abs_diff = 0.0` (`15/15` reconstructed rows).
+- Ran matched OOF strategy validation (`backend/scripts/run_phase11c2_validation.py`, `22,540/22,540` ledger join coverage) across `STRATEGY_ONLY`, `full_99_baseline_control`, `challenger_148_all_enriched`, and `compact_48_sector_enriched`, persisting `parity_11c2` and `oof_strat_11c2` evaluations to PostgreSQL and surfacing them on `/api/v1/ml/status` and `MachineLearning.jsx`.

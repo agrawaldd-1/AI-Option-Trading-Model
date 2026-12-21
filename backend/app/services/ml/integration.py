@@ -53,6 +53,10 @@ def evaluate_strategy_with_ml_oof(
         raise ValueError(f"No strategy ledger rows match {expected_profile} v{expected_strategy_version}.")
     if led["decision_timestamp"].duplicated().any():
         raise ValueError("Duplicate decision_timestamp rows detected in strategy ledger.")
+    if "available_at" in led.columns:
+        bad_avail = led["available_at"] > (led["decision_timestamp"] + pd.Timedelta(minutes=5))
+        if bad_avail.any():
+            raise ValueError(f"Strategy ledger availability violation on {int(bad_avail.sum())} rows.")
 
     merged = oof_df.merge(led, on="decision_timestamp", how="inner")
     if merged.empty:
@@ -85,10 +89,13 @@ def evaluate_strategy_with_ml_oof(
                     ).mean()
                 )
                 mean_ret = float(sub["forward_return"].mean())
+                dir_adj_ret = float(
+                    np.where(sub["decision"] == "BUY_CE", sub["forward_return"], -sub["forward_return"]).mean()
+                )
                 mean_abs_ret = float(sub["forward_return"].abs().mean())
                 ci_lo, ci_hi = _session_precision_ci95(sub)
             else:
-                mov_prec, dir_agree, mean_ret, mean_abs_ret, ci_lo, ci_hi = 0.0, 0.0, 0.0, 0.0, None, None
+                mov_prec, dir_agree, mean_ret, dir_adj_ret, mean_abs_ret, ci_lo, ci_hi = 0.0, 0.0, 0.0, 0.0, 0.0, None, None
 
             results.append(
                 {
@@ -96,6 +103,7 @@ def evaluate_strategy_with_ml_oof(
                     "mode": mode,
                     "eval_fold": int(eval_fold),
                     "threshold_learned_on_folds": f"<{eval_fold}",
+                    "threshold_scale": "RAW_OOF_SCORE",
                     "threshold_value": round(thr, 6),
                     "signal_count": int(n_sig),
                     "rejection_count": int(n_rej),
@@ -105,6 +113,7 @@ def evaluate_strategy_with_ml_oof(
                     "session_precision_ci95_low": ci_lo,
                     "session_precision_ci95_high": ci_hi,
                     "mean_spot_forward_return": round(mean_ret, 6),
+                    "direction_adjusted_spot_return": round(dir_adj_ret, 6),
                     "mean_abs_spot_return": round(mean_abs_ret, 6),
                     "options_profitability_claimed": False,
                 }

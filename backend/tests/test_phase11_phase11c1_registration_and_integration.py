@@ -124,12 +124,20 @@ def test_isolated_db_real_joblib_import_and_fail_closed_inference(tmp_path: Path
 
         # Inference explicitly selects full_99_baseline_control_binary_lr_ and validates timestamps/schema/provenance
         t0 = datetime(2026, 11, 2, 4, 0, tzinfo=timezone.utc)
+        t_close = t0 + timedelta(minutes=5)
         res = predict_research_probabilities(
-            db=db, horizon_minutes=15, decision_timestamp=t0, available_at=t0, feature_vector={"f_a": 0.5, "f_b": 0.5}
+            db=db, horizon_minutes=15, decision_timestamp=t0, available_at=t_close, inference_time=t_close, feature_vector={"f_a": 0.5, "f_b": 0.5}
         )
         assert res["model_uid"].startswith("full_99_baseline_control_binary_lr_")
+        assert res["decision_timestamp"] == t0.isoformat() and res["available_at"] == t_close.isoformat()
         assert res["probability_move"] is not None and 0.0 <= res["probability_move"] <= 1.0
         assert res["research_only"] is True and res["production_approved"] is False
+
+        # Prediction before candle close must fail closed
+        res_early = predict_research_probabilities(
+            db=db, horizon_minutes=15, decision_timestamp=t0, available_at=t0, inference_time=t0, feature_vector={"f_a": 0.5, "f_b": 0.5}
+        )
+        assert res_early["model_status"] == "REJECTED" and "PREDICTION_BEFORE_CANDLE_CLOSE" in res_early["rejection_reasons"]
 
         # Missing timestamps fail closed
         res_no_ts = predict_research_probabilities(db=db, horizon_minutes=15, feature_vector={"f_a": 0.5, "f_b": 0.5})

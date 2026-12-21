@@ -65,21 +65,47 @@ def get_ml_status(db: Session = Depends(get_db)) -> dict[str, Any]:
     )
     approved = db.execute(
         select(ModelVersion)
+        .where(ModelVersion.model_uid.startswith("full_99_baseline_control_binary_lr_"))
+        .order_by(ModelVersion.id.asc())
+        .limit(1)
+    ).scalar_one_or_none() or db.execute(
+        select(ModelVersion)
         .where(ModelVersion.approval_status.in_(("APPROVED_FOR_RESEARCH", "RESEARCH_CANDIDATE")))
-        .order_by(ModelVersion.id.desc())
+        .order_by(ModelVersion.id.asc())
         .limit(1)
     ).scalar_one_or_none()
+    parity_eval = (
+        db.execute(
+            select(MLModelEvaluation)
+            .where(MLModelEvaluation.model_id == approved.id, MLModelEvaluation.split_name == "parity_11c2")
+            .limit(1)
+        ).scalar_one_or_none()
+        if approved
+        else None
+    )
+    oof_eval = (
+        db.execute(
+            select(MLModelEvaluation)
+            .where(MLModelEvaluation.model_id == approved.id, MLModelEvaluation.split_name == "oof_strat_11c2")
+            .limit(1)
+        ).scalar_one_or_none()
+        if approved
+        else None
+    )
     return {
         "ml_pipeline_version": cfg.version,
         "dataset_version": cfg.dataset_version,
         "feature_schema_version": cfg.feature_schema_version,
         "label_schema_version": cfg.label_schema_version,
         "model_status": approved.approval_status if approved else "NOT_TRAINED",
+        "primary_model_uid": approved.model_uid if approved else None,
         "datasets_built": ds_count,
         "models_registered": model_count,
         "research_candidates_count": research_cand_count,
         "production_approved": False,
         "holdout_status": "INDEPENDENT_HOLDOUT_PENDING",
+        "parity_11c2": parity_eval.metrics_json if parity_eval else None,
+        "oof_strategy_11c2": oof_eval.metrics_json if oof_eval else None,
         "live_trading_enabled": False,
         "execution_authorized": False,
     }

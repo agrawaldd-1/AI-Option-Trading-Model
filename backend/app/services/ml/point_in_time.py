@@ -114,6 +114,7 @@ def assemble_point_in_time_dataset(
     config: MLConfig,
     research_profile: str,
     horizon: ForecastHorizonConfig,
+    target_timestamps: set[datetime] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """
     Assemble a strictly causal point-in-time ML dataset from PostgreSQL for NIFTY 5M bars.
@@ -531,11 +532,17 @@ def assemble_point_in_time_dataset(
 
         gap_pct = ((sess_open - prev_day_close) / prev_day_close) if (prev_day_close and prev_day_close > 0) else 0.0
 
-        # Target label (future-only)
-        fwd_ret, lbl_rej = compute_forward_return(bars, idx, horizon.bars)
-        if lbl_rej is not None or fwd_ret is None:
-            rej_counts[lbl_rej or "INVALID_LABEL"] += 1
+        if target_timestamps is not None and bar.timestamp not in target_timestamps:
             continue
+
+        # Target label (future-only when assembling training/eval datasets; skipped in inference-only mode)
+        if target_timestamps is None:
+            fwd_ret, lbl_rej = compute_forward_return(bars, idx, horizon.bars)
+            if lbl_rej is not None or fwd_ret is None:
+                rej_counts[lbl_rej or "INVALID_LABEL"] += 1
+                continue
+        else:
+            fwd_ret = 0.0
 
         # Point-in-time feature lookups (strictly <= as_of)
         i_5m = bisect_right(av_5m, as_of) - 1
@@ -709,9 +716,22 @@ def assemble_point_in_time_dataset(
             deriv_ctx["available_at"] if deriv_ctx else as_of,
             *dir_avail_times,
         )
-        mfe, mae, fut_rng = compute_excursions(bars, idx, horizon.bars)
-        lbl = classify_movement_label(fwd_ret, horizon.neutral_threshold_pct)
-        fut_bar = bars[idx + horizon.bars]
+        if target_timestamps is None:
+            mfe, mae, fut_rng = compute_excursions(bars, idx, horizon.bars)
+            lbl = classify_movement_label(fwd_ret, horizon.neutral_threshold_pct)
+            fut_bar = bars[idx + horizon.bars]
+            label_fields = {
+                "label_start_time": bar.candle_close_time,
+                "label_end_time": fut_bar.candle_close_time,
+                "forward_return": round(fwd_ret, 6),
+                "movement_label": lbl,
+                "mfe": mfe,
+                "mae": mae,
+                "future_range_pct": fut_rng,
+            }
+        else:
+            lbl = "UNAVAILABLE"
+            label_fields = {}
 
         row = {
             "decision_timestamp": bar.timestamp,
@@ -720,13 +740,7 @@ def assemble_point_in_time_dataset(
             "session_date_ist": d_ist.isoformat(),
             "spot_close": bar.close,
             **feat_dict,
-            "label_start_time": bar.candle_close_time,
-            "label_end_time": fut_bar.candle_close_time,
-            "forward_return": round(fwd_ret, 6),
-            "movement_label": lbl,
-            "mfe": mfe,
-            "mae": mae,
-            "future_range_pct": fut_rng,
+            **label_fields,
         }
         records.append(row)
         feat_vals_sig = ",".join(f"{k}={feat_dict[k]}" for k in sorted(feat_dict.keys()))

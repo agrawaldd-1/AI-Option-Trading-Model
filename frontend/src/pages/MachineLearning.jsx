@@ -81,12 +81,25 @@ export default function MachineLearning() {
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-3">
           <div className="text-xs text-slate-400">Calibrated Probabilities (15m)</div>
           <div className="mt-1 text-sm font-medium text-slate-300">
-            {latestPred?.probability_up == null
-              ? "UNAVAILABLE (NOT TRAINED)"
-              : `UP ${(latestPred.probability_up * 100).toFixed(1)}% / DOWN ${(latestPred.probability_down * 100).toFixed(1)}%`}
+            {latestPred?.probability_move != null
+              ? `MOVE ${(latestPred.probability_move * 100).toFixed(1)}% / SIDEWAYS ${((latestPred.probability_sideways ?? 1 - latestPred.probability_move) * 100).toFixed(1)}%`
+              : latestPred?.probability_up == null
+                ? "UNAVAILABLE (NOT TRAINED)"
+                : `UP ${(latestPred.probability_up * 100).toFixed(1)}% / DOWN ${(latestPred.probability_down * 100).toFixed(1)}%`}
           </div>
         </div>
       </div>
+
+      {status?.parity_11c2 && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 text-xs">
+          <div className="font-semibold text-slate-200">
+            Phase 11C.2 Research Verification ({status.primary_model_uid}) · {status.holdout_status}
+          </div>
+          <div className="mt-1 text-slate-400">
+            Model Parity Max Error: {status.parity_11c2.max_model_prob_abs_error} · Feature Parity Max Diff: {status.parity_11c2.max_feature_abs_diff} · OOF Ledger Coverage: {status.oof_strategy_11c2?.ledger_join_coverage} / {status.oof_strategy_11c2?.oof_99_rows}
+          </div>
+        </div>
+      )}
 
       <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900">
         <table className="w-full text-left text-xs">
