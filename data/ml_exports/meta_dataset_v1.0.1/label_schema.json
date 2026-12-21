@@ -1,0 +1,15 @@
+{
+  "horizon": "15m",
+  "primary_binary_target": "meta_success_binary",
+  "multiclass_target": "meta_outcome_multiclass",
+  "classes": [
+    "CORRECT_DIRECTION",
+    "WRONG_DIRECTION",
+    "NO_MOVEMENT"
+  ],
+  "supplementary_targets": [
+    "direction_adjusted_forward_return",
+    "movement_occurred",
+    "movement_direction_matched"
+  ]
+}

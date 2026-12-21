@@ -24,3 +24,4 @@
 ## Phase 11D.1 — Strategy-Conditioned Meta-Labeling Dataset (`meta_dataset_v1.0.0`)
 - **Complementary Scope:** Strategy-conditioned meta-dataset (`12,559` accepted `BUY_CE`/`BUY_PE` opportunities across all 9 Phase 10.3 strategies) predicting `CORRECT_DIRECTION` / `WRONG_DIRECTION` / `NO_MOVEMENT` over 15m horizon; preserves the 99-feature binary movement model as immutable baseline.
 - **Safety & Limitations:** `RESEARCH_ONLY`, `INDEPENDENT_HOLDOUT_PENDING`; OOF movement scores cover `3,995` (`31.81%`) training-period opportunities; spot direction-adjusted returns do not guarantee options contract profitability.
+- **Phase 11D.1.1 Update (`meta_dataset_v1.0.1`):** Deduplicated schemas (`A=23`, `B=126`, `C=24`, `D=178`), enforced episode separation and conflict rejection, and separated Model C Fold 3 OOF evaluation from Models A/B/D calibration review.

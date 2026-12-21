@@ -1,0 +1,35 @@
+{
+  "train": {
+    "rows": 8903,
+    "start": "2022-01-11T06:40:00+00:00",
+    "end": "2024-12-04T07:10:00+00:00",
+    "meta_class_distribution": {
+      "NO_MOVEMENT": 6138,
+      "WRONG_DIRECTION": 1383,
+      "CORRECT_DIRECTION": 1382
+    },
+    "oof_covered_rows": 3989
+  },
+  "validation": {
+    "rows": 2193,
+    "start": "2024-12-05T04:35:00+00:00",
+    "end": "2025-08-21T09:05:00+00:00",
+    "meta_class_distribution": {
+      "NO_MOVEMENT": 1522,
+      "CORRECT_DIRECTION": 343,
+      "WRONG_DIRECTION": 328
+    },
+    "oof_covered_rows": 0
+  },
+  "calibration": {
+    "rows": 1451,
+    "start": "2025-08-25T04:25:00+00:00",
+    "end": "2026-02-16T09:10:00+00:00",
+    "meta_class_distribution": {
+      "NO_MOVEMENT": 1116,
+      "CORRECT_DIRECTION": 176,
+      "WRONG_DIRECTION": 159
+    },
+    "oof_covered_rows": 0
+  }
+}

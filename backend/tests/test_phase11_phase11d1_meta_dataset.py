@@ -52,7 +52,7 @@ def test_build_strategy_meta_dataset_validation_and_leakage_guards(tmp_path: Pat
         r = {
             "decision_timestamp": ts,
             "available_at": ts + timedelta(minutes=5),
-            "session_date_ist": f"2026-01-{(5 + i // 15):02d}",
+            "session_date_ist": "2026-01-05" if i < 25 else ("2026-01-06" if i < 33 else "2026-01-07"),
             "spot_close": 24000.0 + i,
             "label_start_time": ts + timedelta(minutes=5),
             "label_end_time": ts + timedelta(minutes=20),
@@ -85,8 +85,10 @@ def test_build_strategy_meta_dataset_validation_and_leakage_guards(tmp_path: Pat
                 "volatility_regime": "NORMAL_VOLATILITY",
             }
         )
-    # Inject duplicate timestamp to verify deduplication & rejection tracking
-    led_rows.append(dict(led_rows[0]))
+    # Inject conflicting duplicate timestamp (BUY_CE vs BUY_PE) -> BOTH must be rejected
+    conf_row = dict(led_rows[0])
+    conf_row["decision"] = "BUY_PE"
+    led_rows.append(conf_row)
     led_df = pd.DataFrame(led_rows)
 
     # Wrong strategy_version must fail closed
@@ -99,6 +101,7 @@ def test_build_strategy_meta_dataset_validation_and_leakage_guards(tmp_path: Pat
             oof_99_df=pd.DataFrame(columns=["decision_timestamp", "oof_p_move_binary", "fold"]),
             export_dir=tmp_path / "out_bad",
             embargo_bars=1,
+            verify_checksums=False,
         )
 
     # Partial OOF coverage (first 10 rows only)
@@ -115,14 +118,26 @@ def test_build_strategy_meta_dataset_validation_and_leakage_guards(tmp_path: Pat
         oof_99_df=oof_df,
         export_dir=out_dir,
         embargo_bars=1,
+        verify_checksums=False,
     )
-    assert summary["rejected_opportunities"] >= 1
+    assert summary["rejected_opportunities"] >= 2
+    assert summary["feature_counts"] == {
+        "model_a_strategy_context_only": 23,
+        "model_b_spot_99_plus_strategy": 126,
+        "model_c_movement_oof_plus_strategy": 24,
+        "model_d_enriched_148_plus_strategy": 178,
+    }
     assert 0.0 < summary["oof_coverage_ratio"] < 1.0
 
-    # Verify schemas exclude prohibited future columns and checksums match
+    # Verify schemas have zero duplicates, exclude prohibited future columns, and checksums match
     schemas = json.loads((out_dir / "feature_schemas.json").read_text())
     for cfg in schemas.values():
+        assert len(cfg["features"]) == len(set(cfg["features"]))
         assert not PROHIBITED_FUTURE_COLS.intersection(cfg["features"])
+    q_rep = json.loads((out_dir / "data_quality_report.json").read_text())
+    assert "CONFLICTING_DUPLICATE_TIMESTAMP" in q_rep["rejection_reasons"]
+    l_rep = json.loads((out_dir / "leakage_report.json").read_text())
+    assert l_rep["session_overlap_count"] == 0 and l_rep["episode_overlap_count"] == 0
     for line in (out_dir / "checksums.sha256").read_text().strip().splitlines():
         exp_h, fname = line.split()
         assert hashlib.sha256((out_dir / fname).read_bytes()).hexdigest() == exp_h

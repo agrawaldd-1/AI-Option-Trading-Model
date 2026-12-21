@@ -1,0 +1,10 @@
+{
+  "leakage_status": "PASSED",
+  "empty_splits": [],
+  "split_overlap_count": 0,
+  "session_overlap_count": 0,
+  "episode_overlap_count": 0,
+  "chronological_order_ok": true,
+  "prohibited_future_cols_in_features": 0,
+  "holdout_status": "INDEPENDENT_HOLDOUT_PENDING"
+}

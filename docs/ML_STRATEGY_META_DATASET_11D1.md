@@ -1,6 +1,6 @@
-# Phase 11D.1 — Strategy-Specific ML Dataset Engineering & Meta-Labeling (`meta_dataset_v1.0.0`)
+# Phase 11D.1 / 11D.1.1 — Strategy-Specific ML Dataset Engineering & Meta-Labeling (`meta_dataset_v1.0.1`)
 
-**Status:** Dataset Engineering Complete (`RESEARCH_ONLY`, No Local Meta-Model Training Executed)  
+**Status:** Targeted Corrections Complete (`meta_dataset_v1.0.1`; `meta_dataset_v1.0.0` preserved)  
 **Holdout Status:** `INDEPENDENT_HOLDOUT_PENDING` (existing `test` split excluded; post-`2026-11-09` unseen data reserved)  
 **Safety State:** `LIVE_TRADING_ENABLED=false`, `execution_authorized=false`, `training_authorized=false`, FYERS deferred, Phase 12 not started.
 
@@ -22,10 +22,10 @@
   - `WRONG_DIRECTION`: `1,872` (`14.91%`)
 - **OOF Coverage (`oof_99_baseline_binary.parquet`):** `3,995 / 12,559` (`31.81%`, concentrated in `train` Folds 1–3 where `3,989` rows have strictly out-of-fold movement scores; `validation` and `calibration` have `0` OOF rows and are never filled with in-sample predictions).
 
-## 3. Feature Configurations & Colab Bundle
-- **Model A (`model_a_strategy_context_only`):** `23` features
-- **Model B (`model_b_spot_99_plus_strategy`):** `133` features
-- **Model C (`model_c_movement_oof_plus_strategy`):** `24` features (strictly OOF-covered rows)
-- **Model D (`model_d_enriched_148_plus_strategy`):** `185` features
+## 3. Feature Configurations & Colab Bundle (`meta_dataset_v1.0.1`)
+- **Model A (`model_a_strategy_context_only`):** `23` unique features
+- **Model B (`model_b_spot_99_plus_strategy`):** `126` unique features (deduplicated overlap with 99 spot features)
+- **Model C (`model_c_movement_oof_plus_strategy`):** `24` unique features (strictly OOF-covered rows, Folds 1–2 dev -> Fold 3 eval; no fabricated calibration)
+- **Model D (`model_d_enriched_148_plus_strategy`):** `178` unique features (deduplicated overlap with 148 enriched features)
 - **Colab Notebook:** `notebooks/nifty_options_ai_strategy_meta_learning.ipynb`
-- **Colab Bundle:** `nifty_ml_strategy_meta_colab_bundle.zip` (`10,629,198` bytes / `10.14 MB`, SHA-256 `4fa1e136ed5d8363a8930d909bc0c025aee01d04ea0a9beebbc0809c137b8eb5`)
+- **Colab Bundle:** `nifty_ml_strategy_meta_colab_bundle.zip` (`10,705,833` bytes / `10.21 MB`, SHA-256 `a30230f73dc0feb8b8695f1865ae84102d370b5367f55f0d427f81a4d21eb824`)
