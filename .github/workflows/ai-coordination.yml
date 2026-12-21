@@ -1,0 +1,16 @@
+name: AI coordination guard
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  coordination-status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate coordination state (no training)
+        run: python3 ai-workflow/validate_status.py
