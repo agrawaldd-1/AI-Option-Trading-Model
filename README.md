@@ -2,7 +2,7 @@
 
 **AI-Powered Intraday Options Trading Analysis & Decision Support System (NSE India — NIFTY 50 CE/PE)**
 
-> **Status:** Phases 0–9.1 Complete (Offline Research & Analysis Engines) · **Next:** Phase 10 (Rule-Based Strategy Engine)  
+> **Status:** Phases 0–11A Complete (Offline Research, Strategy Engine v1.0.3 & Causal ML Datasets v1.0.1 Verified) · **Next:** Phase 11B (Google Colab Model Training)  
 > **Mode:** Research & Decision Support (`LIVE_TRADING_ENABLED=false`, `execution_authorized=false`, `confidence_probability=null`)
 
 ---

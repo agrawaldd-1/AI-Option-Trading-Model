@@ -35,6 +35,9 @@ def prepare_xy(
     feature_cols: list[str],
     label_col: str = "movement_label",
 ) -> tuple[np.ndarray, np.ndarray]:
+    missing = [c for c in feature_cols if c not in df.columns]
+    if missing:
+        raise KeyError(f"Missing canonical feature column(s): {missing[:10]}")
     x = df[feature_cols].to_numpy(dtype=np.float64)
     y = df[label_col].map(LABEL_TO_INT).to_numpy(dtype=np.int64)
     return x, y
