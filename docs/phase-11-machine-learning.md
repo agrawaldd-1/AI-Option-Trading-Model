@@ -9,4 +9,4 @@
   - `SPOT_RESEARCH_BASELINE` (`60m`, `95` features): `74,998` accepted / `14,777` rejected.
   - `DERIVATIVES_ENRICHED_RESEARCH` (`15m`, `104` features): `51,264` accepted / `38,511` rejected (`train=30,744`, `val=7,698`, `cal=5,106`, `test=7,698`).
 - **Quality & Leakage Audits:** `quality_status="PASSED"`, `leakage_status="PASSED"` (`0` violations across all 4 exports).
-- **Phase 11B & 11C:** `training/` modules, `9` Google Colab notebooks (`notebooks/01..09`), `/api/v1/ml/*` endpoints, and `/ml` React dashboard (`NOT_TRAINED`) ready.
+- **Phase 11B & 11C:** `training/` modules, unified Google Colab notebook (`notebooks/nifty_options_ai_phase11_colab_training.ipynb`), `/api/v1/ml/*` endpoints, and `/ml` React dashboard (`NOT_TRAINED`) ready.
