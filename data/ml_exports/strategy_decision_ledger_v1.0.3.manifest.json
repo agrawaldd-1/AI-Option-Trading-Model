@@ -1,6 +1,6 @@
 {
   "output_path": "/data/ml_root/ml_exports/strategy_decision_ledger_v1.0.3.parquet",
-  "sha256": "f83fb59de77ca05cad45005b75c3b0b8fac75f7de5158e50faf1323f3afba7a0",
+  "sha256": "870c44fd80c74a685398781f7711d40ca3535bb62c0f1c6665cb76d201e7800b",
   "row_count": 89775,
   "research_profile": "SPOT_RESEARCH_BASELINE",
   "strategy_version": "1.0.3",
