@@ -1,6 +1,8 @@
 import hashlib
 import json
-import pickle
+import stat
+import sys
+import threading
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,14 @@ from sqlalchemy.orm import Session
 from app.models.ml import MLModelEvaluation, ModelVersion
 from app.services.ml.wrappers import MulticlassToBinaryMoveWrapper
 
+EXPECTED_CANDIDATE_DIRS = (
+    "full_99_baseline_control",
+    "compact_48_sector_enriched",
+    "challenger_148_all_enriched",
+)
+PRIMARY_CANDIDATE_UID_PREFIX = "full_99_baseline_control_binary_lr_"
+_LOAD_LOCK = threading.Lock()
+
 
 def compute_file_sha256(path: Path) -> str:
     h = hashlib.sha256()
@@ -20,24 +30,26 @@ def compute_file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-class _PortableUnpickler(pickle.Unpickler):
-    """Maps legacy __main__.MulticlassToBinaryMoveWrapper to importable module."""
-
-    def find_class(self, module: str, name: str):
-        if module == "__main__" and name == "MulticlassToBinaryMoveWrapper":
-            return MulticlassToBinaryMoveWrapper
-        return super().find_class(module, name)
-
-
 def load_portable_artifact(path: Path) -> Any:
-    """Load a joblib or pickle artifact safely without mutating the original file."""
-    try:
-        import joblib  # type: ignore[import-not-found]
+    """
+    Load an actual joblib artifact (including CalibratedClassifierCV wrapping
+    MulticlassToBinaryMoveWrapper) without a plain pickle fallback or file mutation.
+    """
+    import joblib  # type: ignore[import-not-found]
 
-        return joblib.load(path)
-    except (ImportError, AttributeError):
-        with path.open("rb") as f:
-            return _PortableUnpickler(f).load()
+    with _LOAD_LOCK:
+        main_mod = sys.modules.get("__main__")
+        had_attr = main_mod is not None and hasattr(main_mod, "MulticlassToBinaryMoveWrapper")
+        prev_attr = getattr(main_mod, "MulticlassToBinaryMoveWrapper", None) if had_attr else None
+        if main_mod is not None and not had_attr:
+            setattr(main_mod, "MulticlassToBinaryMoveWrapper", MulticlassToBinaryMoveWrapper)
+        try:
+            return joblib.load(path)
+        finally:
+            if main_mod is not None and not had_attr:
+                delattr(main_mod, "MulticlassToBinaryMoveWrapper")
+            elif main_mod is not None and had_attr:
+                setattr(main_mod, "MulticlassToBinaryMoveWrapper", prev_attr)
 
 
 def verify_model_artifact(model: ModelVersion) -> tuple[bool, str | None]:
@@ -47,7 +59,7 @@ def verify_model_artifact(model: ModelVersion) -> tuple[bool, str | None]:
     if not model.artifact_path or not model.artifact_checksum:
         return False, "MISSING_ARTIFACT_PROVENANCE"
     p = Path(model.artifact_path)
-    if not p.exists() or not p.is_file():
+    if not p.exists() or not p.is_file() or p.is_symlink():
         return False, "ARTIFACT_FILE_NOT_FOUND"
     actual = compute_file_sha256(p)
     if actual != model.artifact_checksum:
@@ -59,16 +71,41 @@ def get_approved_research_model(
     db: Session,
     *,
     horizon_name: str,
+    preferred_uid_prefix: str = PRIMARY_CANDIDATE_UID_PREFIX,
 ) -> ModelVersion | None:
+    """
+    Explicitly select the primary research candidate (full_99_baseline_control binary_lr)
+    rather than whichever model has the latest database ID.
+    """
     return db.execute(
         select(ModelVersion)
         .where(
             ModelVersion.horizon_name == horizon_name,
             ModelVersion.approval_status.in_(("APPROVED_FOR_RESEARCH", "RESEARCH_CANDIDATE")),
+            ModelVersion.model_uid.startswith(preferred_uid_prefix),
         )
-        .order_by(ModelVersion.id.desc())
+        .order_by(ModelVersion.id.asc())
         .limit(1)
     ).scalar_one_or_none()
+
+
+def _verify_bundle_checksums(dest_dir: Path) -> None:
+    chk_file = dest_dir / "checksums.sha256"
+    if not chk_file.exists():
+        raise ValueError("Missing checksums.sha256 in artifact bundle.")
+    entries = [ln.strip() for ln in chk_file.read_text().splitlines() if ln.strip()]
+    if not entries:
+        raise ValueError("Empty checksums.sha256 in artifact bundle.")
+    for line in entries:
+        exp_h, rel_path = line.split(maxsplit=1)
+        rel_clean = rel_path.strip()
+        if ".." in Path(rel_clean).parts or Path(rel_clean).is_absolute():
+            raise ValueError(f"Unsafe path in checksums.sha256: {rel_clean}")
+        f_path = dest_dir / rel_clean
+        if not f_path.exists() or not f_path.is_file() or f_path.is_symlink():
+            raise FileNotFoundError(f"Missing or invalid artifact file listed in checksums: {rel_clean}")
+        if compute_file_sha256(f_path) != exp_h:
+            raise ValueError(f"Internal artifact checksum mismatch: {rel_clean}")
 
 
 def import_research_artifact_bundle(
@@ -80,8 +117,8 @@ def import_research_artifact_bundle(
 ) -> list[ModelVersion]:
     """
     Validate and import a Colab research artifact ZIP into immutable storage,
-    verify internal checksums & provenance, and register RESEARCH_CANDIDATE models.
-    Never overwrites existing artifacts or marks models production-approved.
+    verify internal checksums & provenance, and register all 6 RESEARCH_CANDIDATE models.
+    Fails closed on any missing required file, symlink, path traversal, or checksum mismatch.
     """
     if not zip_path.exists() or not zip_path.is_file():
         raise FileNotFoundError(f"Artifact bundle not found: {zip_path}")
@@ -95,50 +132,51 @@ def import_research_artifact_bundle(
         dest_dir.mkdir(parents=True, exist_ok=False)
         with zipfile.ZipFile(zip_path, "r") as zf:
             for info in zf.infolist():
+                mode = info.external_attr >> 16
+                if stat.S_ISLNK(mode):
+                    raise ValueError(f"Refusing symlink in artifact ZIP: {info.filename}")
                 norm = info.filename.replace("\\", "/")
-                if norm.endswith("/") or ".." in norm.split("/"):
+                if norm.startswith("/") or ".." in norm.split("/"):
+                    raise ValueError(f"Unsafe path in artifact ZIP: {info.filename}")
+                if norm.endswith("/"):
                     continue
                 target = dest_dir / norm
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info) as src, target.open("wb") as dst:
                     dst.write(src.read())
 
-    chk_file = dest_dir / "checksums.sha256"
-    if not chk_file.exists():
-        raise ValueError("Missing checksums.sha256 in artifact bundle.")
-    for line in chk_file.read_text().strip().splitlines():
-        if not line.strip():
-            continue
-        exp_h, rel_path = line.split(maxsplit=1)
-        f_path = dest_dir / rel_path.strip()
-        if not f_path.exists() or compute_file_sha256(f_path) != exp_h:
-            raise ValueError(f"Internal artifact checksum mismatch: {rel_path}")
+    _verify_bundle_checksums(dest_dir)
 
     registered: list[ModelVersion] = []
-    for cand_dir in sorted([p for p in dest_dir.iterdir() if p.is_dir()]):
+    for cand_name in EXPECTED_CANDIDATE_DIRS:
+        cand_dir = dest_dir / cand_name
+        if not cand_dir.is_dir():
+            raise FileNotFoundError(f"Missing required candidate directory: {cand_name}")
+
         prov_path = cand_dir / "provenance.json"
         metrics_path = cand_dir / "metrics.json"
         schema_path = cand_dir / "feature_schema.json"
-        if not (prov_path.exists() and metrics_path.exists() and schema_path.exists()):
-            continue
+        for req_meta in (prov_path, metrics_path, schema_path):
+            if not req_meta.exists():
+                raise FileNotFoundError(f"Missing required metadata file: {req_meta}")
 
         prov = json.loads(prov_path.read_text())
         if prov.get("status") != "RESEARCH_ONLY":
-            raise ValueError(f"Refusing non-RESEARCH_ONLY artifact: {cand_dir.name}")
+            raise ValueError(f"Refusing non-RESEARCH_ONLY artifact: {cand_name}")
         if prov.get("live_trading_enabled") or prov.get("execution_authorized"):
-            raise ValueError(f"Refusing execution-authorized artifact: {cand_dir.name}")
+            raise ValueError(f"Refusing execution-authorized artifact: {cand_name}")
 
         metrics = json.loads(metrics_path.read_text())
         schema = json.loads(schema_path.read_text())
         for form_key, art_name in (
-            ("binary_lr", "binary_calibrator_sigmoid.joblib"),
+            ("binary_lr", "binary_movement_calibrator_sigmoid.joblib"),
             ("multiclass_sum", "multiclass_movement_calibrator_sigmoid.joblib"),
         ):
             art_path = cand_dir / art_name
             if not art_path.exists():
-                continue
+                raise FileNotFoundError(f"Missing required calibrated artifact: {art_path}")
             art_sha = compute_file_sha256(art_path)
-            model_uid = f"{cand_dir.name}_{form_key}_{art_sha[:8]}"
+            model_uid = f"{cand_name}_{form_key}_{art_sha[:8]}"
             existing = db.execute(
                 select(ModelVersion).where(ModelVersion.model_uid == model_uid, ModelVersion.model_version == "11b11")
             ).scalar_one_or_none()

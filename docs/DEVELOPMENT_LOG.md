@@ -304,3 +304,11 @@
 - Updated `notebooks/nifty_options_ai_movement_finalization.ipynb` to also export `oof_99_baseline_binary.parquet` for `full_99_baseline_control` across the exact 3 purged+embargoed folds.
 - Updated `/api/v1/ml/status`, `/api/v1/ml/models`, and `frontend/src/pages/MachineLearning.jsx` to distinguish `RESEARCH_CANDIDATE` (`production_approved=false`) from production-approved models.
 - Updated `docs/MODEL_CARD.md`, added `backend/tests/test_phase11_phase11c1_registration_and_integration.py` and `frontend/tests/MachineLearning.test.jsx` coverage.
+
+## Phase 11C.1.1 — Actual Artifact Import & Inference Verification
+- Fixed binary calibrated artifact filename to `binary_movement_calibrator_sigmoid.joblib` and failed closed on any missing candidate file, symlink, path traversal, or checksum mismatch (`backend/app/services/ml/registry/__init__.py`).
+- Added `scikit-learn==1.6.1` and `joblib==1.5.0` to `backend/requirements.txt` and installed in `nifty_options_backend`. Fixed `MulticlassToBinaryMoveWrapper(ClassifierMixin, BaseEstimator)` MRO and `_estimator_type = "classifier"` (`backend/app/services/ml/wrappers.py`) so all 6 actual Colab `joblib` artifacts (including `CalibratedClassifierCV` wrapping `MulticlassToBinaryMoveWrapper`) load and predict cleanly.
+- Imported `nifty_ml_11b11_research_candidates.zip` (`cb12b16225ffa4172164b8ec06bff963aaf8387bb5789e4dbee5d07cc1f42483`), registering all 6 `RESEARCH_CANDIDATE` models in PostgreSQL, and verified `full_99_baseline_control_binary_lr_906a5473` primary selection + live point-in-time feature extraction (`build_latest_point_in_time_feature_vector` -> `probability_move=0.357812`).
+- Hardened inference validation (`MISSING_TIMESTAMPS`, `MISSING_CANONICAL_SCHEMA`, `MISSING_FEATURE_PROVENANCE`, complete probability array/class-order checks) and strategy integration duplicate/profile/version checks.
+- Added standalone minimal Colab cell in `notebooks/nifty_options_ai_movement_finalization.ipynb` for 3-fold `oof_99_baseline_binary.parquet` + `inference_parity_fixtures.json`.
+- Isolated `backend/tests/test_phase11_phase11c1_registration_and_integration.py` in a rolled-back DB transaction (removing prefix deletion).

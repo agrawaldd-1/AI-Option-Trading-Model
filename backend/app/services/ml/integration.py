@@ -25,19 +25,39 @@ def evaluate_strategy_with_ml_oof(
     score_col: str = "oof_p_move_binary",
     quantile_threshold: float = 0.70,
     eval_fold: int = 3,
+    expected_profile: str = "SPOT_RESEARCH_BASELINE",
+    expected_strategy_version: str = "1.0.3",
 ) -> list[dict[str, Any]]:
     """
     Match strictly out-of-fold ML movement probabilities to Phase 10.3 research strategy
-    decisions by decision_timestamp. Filtering thresholds are learned ONLY on earlier folds
-    (fold < eval_fold) and evaluated on fold == eval_fold.
+    decisions by decision_timestamp. Enforces timestamp uniqueness, ledger profile/version
+    matching, and earlier-fold-only threshold learning.
     Never claims options profitability from underlying NIFTY spot returns.
     """
     req_oof = {"fold", "candidate", "decision_timestamp", "movement_label", "forward_return", score_col}
     req_led = {"decision_timestamp", "decision", "strategy_name"}
     if not req_oof.issubset(oof_df.columns) or not req_led.issubset(ledger_df.columns):
         raise ValueError("Missing required columns for OOF strategy integration evaluation.")
+    if oof_df.empty or ledger_df.empty:
+        raise ValueError("OOF predictions and strategy ledger must both be non-empty.")
 
-    merged = oof_df.merge(ledger_df, on="decision_timestamp", how="inner")
+    if oof_df.duplicated(subset=["candidate", "decision_timestamp"]).any():
+        raise ValueError("Duplicate (candidate, decision_timestamp) rows detected in OOF predictions.")
+
+    led = ledger_df.copy()
+    if "research_profile" in led.columns:
+        led = led[led["research_profile"] == expected_profile]
+    if "strategy_version" in led.columns:
+        led = led[led["strategy_version"] == expected_strategy_version]
+    if led.empty:
+        raise ValueError(f"No strategy ledger rows match {expected_profile} v{expected_strategy_version}.")
+    if led["decision_timestamp"].duplicated().any():
+        raise ValueError("Duplicate decision_timestamp rows detected in strategy ledger.")
+
+    merged = oof_df.merge(led, on="decision_timestamp", how="inner")
+    if merged.empty:
+        raise ValueError("No matched decision_timestamps between OOF predictions and strategy ledger.")
+
     if "session_date_ist" not in merged.columns:
         merged["session_date_ist"] = pd.to_datetime(merged["decision_timestamp"], utc=True).dt.tz_convert("Asia/Kolkata").dt.date.astype(str)
 
@@ -48,7 +68,6 @@ def evaluate_strategy_with_ml_oof(
         if early.empty or later.empty:
             continue
 
-        # Learn filtering threshold strictly on earlier chronological folds
         thr = float(early[score_col].quantile(quantile_threshold))
         sig_only = later[later["decision"].isin(["BUY_CE", "BUY_PE"])].copy()
         sig_filt = sig_only[sig_only[score_col] >= thr].copy()

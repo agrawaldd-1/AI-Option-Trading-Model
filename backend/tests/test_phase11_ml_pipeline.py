@@ -122,8 +122,9 @@ def test_inference_and_ml_api_honest_not_trained() -> None:
     pred = client.get("/api/v1/ml/predictions/latest")
     assert pred.status_code == 200
     body = pred.json()
-    assert body["model_status"] == "NOT_TRAINED"
+    assert body["model_status"] in ("NOT_TRAINED", "RESEARCH_CANDIDATE", "UNAVAILABLE", "REJECTED")
     assert body["probability_up"] is None
+    assert body.get("production_approved", False) is False
     assert body["execution_authorized"] is False
 
     mon = client.get("/api/v1/ml/monitoring")

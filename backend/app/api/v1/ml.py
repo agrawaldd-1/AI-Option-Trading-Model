@@ -21,7 +21,10 @@ from app.models.ml import (
 from app.services.ml.configuration import load_ml_config
 from app.services.ml.datasets.builder import build_and_export_ml_dataset
 from app.services.ml.feature_registry import build_feature_registry
-from app.services.ml.inference import predict_research_probabilities
+from app.services.ml.inference import (
+    build_latest_point_in_time_feature_vector,
+    predict_research_probabilities,
+)
 from app.services.ml.monitoring import get_latest_monitoring_status
 
 router = APIRouter(prefix="/ml", tags=["Machine Learning Pipeline"])
@@ -293,7 +296,14 @@ def get_ml_model_evaluation(model_id: int, db: Session = Depends(get_db)) -> dic
 
 @router.get("/predictions/latest")
 def get_latest_ml_prediction(horizon_minutes: int = 15, db: Session = Depends(get_db)) -> dict[str, Any]:
-    return predict_research_probabilities(db=db, horizon_minutes=horizon_minutes)
+    dec_ts, av_ts, f_vec = build_latest_point_in_time_feature_vector(db, horizon_minutes=horizon_minutes)
+    return predict_research_probabilities(
+        db=db,
+        horizon_minutes=horizon_minutes,
+        decision_timestamp=dec_ts,
+        available_at=av_ts,
+        feature_vector=f_vec,
+    )
 
 
 @router.get("/predictions/history")
@@ -304,8 +314,16 @@ def get_ml_prediction_history(limit: int = Query(default=50, ge=1, le=500), db: 
 
 @router.post("/inference/replay", status_code=202)
 def trigger_ml_inference_replay(horizon_minutes: int = 15, db: Session = Depends(get_db)) -> dict[str, Any]:
-    res = predict_research_probabilities(db=db, horizon_minutes=horizon_minutes)
-    return {"status": "UNAVAILABLE" if res["model_status"] == "NOT_TRAINED" else "ACCEPTED", **res}
+    dec_ts, av_ts, f_vec = build_latest_point_in_time_feature_vector(db, horizon_minutes=horizon_minutes)
+    res = predict_research_probabilities(
+        db=db,
+        horizon_minutes=horizon_minutes,
+        decision_timestamp=dec_ts,
+        available_at=av_ts,
+        feature_vector=f_vec,
+    )
+    is_blocked = res["model_status"] in ("NOT_TRAINED", "UNAVAILABLE", "REJECTED")
+    return {"status": res["model_status"] if is_blocked else "ACCEPTED", **res}
 
 
 @router.get("/monitoring")
