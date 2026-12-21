@@ -1,0 +1,17 @@
+{
+  "output_path": "/data/ml_root/ml_exports/strategy_decision_ledger_v1.0.3.parquet",
+  "sha256": "f83fb59de77ca05cad45005b75c3b0b8fac75f7de5158e50faf1323f3afba7a0",
+  "row_count": 89775,
+  "research_profile": "SPOT_RESEARCH_BASELINE",
+  "strategy_version": "1.0.3",
+  "dataset_versions": [
+    "pg_strat_41fa91b6913b"
+  ],
+  "decision_counts": {
+    "NO_TRADE": 74762,
+    "BUY_CE": 7908,
+    "BUY_PE": 7105
+  },
+  "start_timestamp": "2022-01-03T03:45:00+00:00",
+  "end_timestamp": "2026-11-09T09:55:00+00:00"
+}
