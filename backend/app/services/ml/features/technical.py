@@ -25,10 +25,13 @@ def _f(d: dict[str, Any] | None, key: str) -> float | None:
 
 def extract_technical_features(
     f_5m: dict[str, Any] | None,
+    f_15m: dict[str, Any] | None,
     f_1h: dict[str, Any] | None,
     f_1d: dict[str, Any] | None,
     close_price: float,
 ) -> dict[str, float | None]:
+    r_15m = _bias_num(f_15m.get("ema_ribbon_alignment") if f_15m else None)
+    st_15m = _bias_num(f_15m.get("supertrend_direction") if f_15m else None)
     r_1h = _bias_num(f_1h.get("ema_ribbon_alignment") if f_1h else None)
     st_1h = _bias_num(f_1h.get("supertrend_direction") if f_1h else None)
     r_1d = _bias_num(f_1d.get("ema_ribbon_alignment") if f_1d else None)
@@ -55,6 +58,10 @@ def extract_technical_features(
         "plus_di_14": _f(f_5m, "plus_di_14"),
         "minus_di_14": _f(f_5m, "minus_di_14"),
         "supertrend_direction": _bias_num(f_5m.get("supertrend_direction") if f_5m else None),
+        "htf_15m_ema_ribbon": r_15m,
+        "htf_15m_supertrend": st_15m,
+        "htf_15m_rsi_14": _f(f_15m, "rsi_14"),
+        "htf_15m_adx_14": _f(f_15m, "adx_14"),
         "htf_1h_ema_ribbon": r_1h,
         "htf_1h_supertrend": st_1h,
         "htf_1d_ema_ribbon": r_1d,

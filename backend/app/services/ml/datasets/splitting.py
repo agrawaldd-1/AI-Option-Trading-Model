@@ -10,6 +10,7 @@ def split_chronological_by_sessions(
     df: pd.DataFrame,
     policy: SplitPolicyConfig,
     horizon_bars: int,
+    stats_out: dict[str, int] | None = None,
 ) -> dict[str, pd.DataFrame]:
     """
     Chronologically split a time-ordered DataFrame by IST trading sessions (60/15/10/15),
@@ -41,6 +42,8 @@ def split_chronological_by_sessions(
         "test": df[df["session_date_ist"].isin(test_sess)].copy(),
     }
 
+    purged = 0
+    embargoed = 0
     ordered_names = ["train", "validation", "calibration", "test"]
     for idx in range(len(ordered_names) - 1):
         cur_name = ordered_names[idx]
@@ -51,10 +54,16 @@ def split_chronological_by_sessions(
             continue
         nxt_start: datetime = nxt_df["decision_timestamp"].min()
         if policy.purge_overlapping_horizons and "label_end_time" in cur_df.columns:
+            before_p = len(cur_df)
             cur_df = cur_df[cur_df["label_end_time"] <= nxt_start].copy()
+            purged += before_p - len(cur_df)
         if policy.embargo_bars > 0 and len(nxt_df) > policy.embargo_bars:
+            embargoed += policy.embargo_bars
             nxt_df = nxt_df.iloc[policy.embargo_bars :].copy()
         raw_splits[cur_name] = cur_df.reset_index(drop=True)
         raw_splits[nxt_name] = nxt_df.reset_index(drop=True)
 
+    if stats_out is not None:
+        stats_out["purge_exclusions"] = purged
+        stats_out["embargo_exclusions"] = embargoed
     return raw_splits

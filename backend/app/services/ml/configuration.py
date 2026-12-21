@@ -127,10 +127,10 @@ class ResourceLimitsConfig(BaseModel):
 
 class MLConfig(BaseModel):
     model_config = {"extra": "forbid"}
-    version: str = "1.0.0"
-    feature_schema_version: str = "1.0.0"
+    version: str = "1.0.1"
+    feature_schema_version: str = "1.0.1"
     label_schema_version: str = "1.0.0"
-    dataset_version: str = "dataset_v1.0.0"
+    dataset_version: str = "dataset_v1.0.1"
     underlying: str = "NIFTY"
     decision_timeframe: str = "5m"
     random_seed: int = 42

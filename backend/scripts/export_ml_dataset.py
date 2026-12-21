@@ -9,11 +9,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build and export Phase 11A causal ML dataset to Parquet.")
     parser.add_argument("--profile", default="SPOT_RESEARCH_BASELINE", choices=["SPOT_RESEARCH_BASELINE", "DERIVATIVES_ENRICHED_RESEARCH"])
     parser.add_argument("--horizon", default="15m", choices=["15m", "30m", "60m"])
+    parser.add_argument("--git-commit", default=None)
     args = parser.parse_args()
 
     db = SessionLocal()
     try:
-        ds, job = build_and_export_ml_dataset(db=db, research_profile=args.profile, horizon_name=args.horizon)
+        ds, job = build_and_export_ml_dataset(
+            db=db,
+            research_profile=args.profile,
+            horizon_name=args.horizon,
+            git_commit=args.git_commit,
+        )
         print(json.dumps({
             "dataset_id": ds.id,
             "dataset_uid": ds.dataset_uid,

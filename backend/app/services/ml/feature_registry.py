@@ -4,7 +4,7 @@ from app.services.ml.schemas import MLFeatureDefinitionSpec
 def build_feature_registry(
     *,
     include_derivatives: bool = False,
-    schema_version: str = "1.0.0",
+    schema_version: str = "1.0.1",
 ) -> list[MLFeatureDefinitionSpec]:
     """Return the complete versioned ML feature registry with provenance, warm-up, and missing policies."""
     specs: list[MLFeatureDefinitionSpec] = []
@@ -51,10 +51,11 @@ def build_feature_registry(
         [
             "dist_ema_5_pct", "dist_ema_21_pct", "dist_sma_50_pct", "dist_sma_200_pct",
             "ema_ribbon_alignment_num", "ema_ribbon_spread", "adx_14", "plus_di_14", "minus_di_14",
-            "supertrend_direction", "htf_1h_ema_ribbon", "htf_1h_supertrend",
+            "supertrend_direction", "htf_15m_ema_ribbon", "htf_15m_supertrend", "htf_15m_rsi_14", "htf_15m_adx_14",
+            "htf_1h_ema_ribbon", "htf_1h_supertrend",
             "htf_1d_ema_ribbon", "htf_1d_supertrend", "htf_alignment_score",
         ],
-        "ml.features.technical", "5m/1h/1d", "Phase 4 v1.0.1 trend indicators", "available_at <= t", 200, "REJECT_SAMPLE", True,
+        "ml.features.technical", "5m/15m/1h/1d", "Phase 4 v1.0.1 trend indicators", "available_at <= t", 200, "REJECT_SAMPLE", True,
     )
     _add(
         ["rsi_14", "rsi_slope", "macd_hist", "stoch_rsi_k", "roc_5", "roc_20", "cci_20", "williams_r_14"],

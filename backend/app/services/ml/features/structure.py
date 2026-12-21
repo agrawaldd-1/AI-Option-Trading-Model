@@ -9,6 +9,14 @@ def _struct_num(s: str | None) -> float:
     return 0.0
 
 
+def _is_bull_event(val: Any) -> bool:
+    return val in (1, 1.0, "1", "BULLISH")
+
+
+def _is_bear_event(val: Any) -> bool:
+    return val in (-1, -1.0, "-1", "BEARISH")
+
+
 def extract_structure_features(
     s_5m: dict[str, Any] | None,
     s_15m: str | None,
@@ -32,8 +40,8 @@ def extract_structure_features(
         "dist_last_swing_high_pct": ((close_price - float(sh)) / float(sh)) if (sh and float(sh) > 0) else None,
         "dist_last_swing_low_pct": ((close_price - float(sl)) / float(sl)) if (sl and float(sl) > 0) else None,
         "premium_discount_num": pd_num,
-        "active_bos_bull": 1.0 if bos == "BULLISH" else 0.0,
-        "active_bos_bear": 1.0 if bos == "BEARISH" else 0.0,
-        "active_choch_bull": 1.0 if choch == "BULLISH" else 0.0,
-        "active_choch_bear": 1.0 if choch == "BEARISH" else 0.0,
+        "active_bos_bull": 1.0 if _is_bull_event(bos) else 0.0,
+        "active_bos_bear": 1.0 if _is_bear_event(bos) else 0.0,
+        "active_choch_bull": 1.0 if _is_bull_event(choch) else 0.0,
+        "active_choch_bear": 1.0 if _is_bear_event(choch) else 0.0,
     }

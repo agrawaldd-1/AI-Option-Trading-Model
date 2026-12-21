@@ -251,3 +251,18 @@
   - `DERIVATIVES_ENRICHED_RESEARCH 15m` (`dataset_id=8`, `104` features): `51,264` accepted / `38,511` rejected (`train=30,744`, `val=7,698`, `cal=5,106`, `test=7,698`, `25.32s`, `2,219.68 MB` peak RSS).
 - Created Phase 11B `training/` modules + `9` Google Colab notebooks (`notebooks/01..09`) and Phase 11C registry/inference/monitoring scaffolds, `/api/v1/ml/*` endpoints, and `/ml` React page (`NOT TRAINED` state).
 - Verified `pytest -v` (`131 passed` in `45.69s`), `vitest --run` (`9 test files, 10 tests passed`), and `vite build`. Local full model training not executed (awaiting Phase 11A dataset approval for Colab); `LIVE_TRADING_ENABLED=false`, FYERS deferred, Phase 12 not started.
+
+
+## Phase 11A.1 — Lifecycle Leakage Fix, Feature Corrections & Immutable Colab Datasets (`v1.0.1`)
+- Bumped `configs/ml.yaml` to `version: "1.0.1"`, `feature_schema_version: "1.0.1"`, `dataset_version: "dataset_v1.0.1"` (preserving `dataset_v1.0.0` exports).
+- Fixed future chart-pattern retest leakage in `point_in_time.py` and `features/patterns.py` by reconstructing `retest_confirmed_at` exclusively from `ChartPatternLifecycleEvent` (never reading terminal `DetectedChartPattern.retest_status`).
+- Fixed BOS/CHoCH encoding in `features/structure.py` to support numeric `1`, `-1`, `0` events, and populated `vix_intraday_change_pct` from `VolatilitySnapshot.vix_pct_change`.
+- Added `15m` technical features (`htf_15m_ema_ribbon`, `htf_15m_supertrend`, `htf_15m_rsi_14`, `htf_15m_adx_14`), `15m`/`1h`/`1d` freshness checks, and consecutive-interval checks for `ret_k_5m`.
+- Made exports atomic and content-hashed into immutable directories (`data/ml_exports/dataset_v1.0.1/<horizon>/<profile>_<hash8>/`), added split reconciliation and empty-split leakage failure checks, and recorded real git commit (`b7543bd`).
+- Exported all 4 `dataset_v1.0.1` datasets (`quality_status="PASSED"`, `leakage_status="PASSED"`, `reconciliation_passed=true`, only `vwap_available_flag` constant):
+  - `Spot 15m` (`99` features): `83,337` accepted / `6,438` rejected (`train=49,947`, `val=12,524`, `cal=8,324`, `test=12,524`, `df55895b69be48f8458ea085`).
+  - `Spot 30m` (`99` features): `79,764` accepted / `10,011` rejected (`2715a26e3ea5f792b34eb4fb`).
+  - `Spot 60m` (`99` features): `72,618` accepted / `17,157` rejected (`666b1377cfe71cc4f4afbfc9`).
+  - `Derivatives 15m` (`108` features): `49,840` accepted / `39,935` rejected (`train=29,890`, `val=7,484`, `cal=4,964`, `test=7,484`, `52e1a21d361965460c66560b`).
+- Strengthened `notebooks/nifty_options_ai_phase11_colab_training.ipynb` (strict test holdout isolation, bounded hyperparameter search, multi-model walk-forward validation, ECE & acceptance criteria enforcement, Drive checkpoints) and packaged `nifty_ml_colab_bundle.zip`.
+- Verified `pytest -v` (`134 passed` in `48.28s`), `vitest --run` (`9 test files, 10 tests passed`), and `vite build` (`5.12s`).

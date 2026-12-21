@@ -1,3 +1,4 @@
+import os
 import resource
 import subprocess
 import time
@@ -26,7 +27,11 @@ from app.services.ml.point_in_time import assemble_point_in_time_dataset
 from app.services.ml.profiles import validate_research_profile
 
 
-def _git_commit() -> str:
+def _git_commit(override: str | None = None) -> str:
+    if override:
+        return override
+    if os.environ.get("GIT_COMMIT"):
+        return os.environ["GIT_COMMIT"]
     try:
         return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
     except Exception:
@@ -39,6 +44,7 @@ def build_and_export_ml_dataset(
     research_profile: str = "SPOT_RESEARCH_BASELINE",
     horizon_name: str = "15m",
     config: MLConfig | None = None,
+    git_commit: str | None = None,
 ) -> tuple[MLDatasetVersion, MLComputationJob]:
     """
     Build, validate, split, export to Parquet, and register an immutable Phase 11A ML dataset.
@@ -97,14 +103,29 @@ def build_and_export_ml_dataset(
         all_feat_cols = req_cols + opt_cols
 
         quality_rep = audit_ml_dataset_quality(df=df, required_cols=req_cols, optional_cols=opt_cols)
-        splits = split_chronological_by_sessions(df=df, policy=cfg.split_policy, horizon_bars=horizon.bars)
+        split_stats: dict[str, int] = {}
+        splits = split_chronological_by_sessions(
+            df=df,
+            policy=cfg.split_policy,
+            horizon_bars=horizon.bars,
+            stats_out=split_stats,
+        )
         leakage_rep = audit_ml_leakage(splits=splits, feature_cols=all_feat_cols)
 
-        if quality_rep["quality_status"] != "PASSED" or leakage_rep["leakage_status"] != "PASSED":
+        split_sum = sum(len(s) for s in splits.values())
+        reconciled = (
+            meta["total_source_rows"] == meta["accepted_rows"] + meta["rejected_rows"]
+            and meta["accepted_rows"] == split_sum + split_stats.get("purge_exclusions", 0) + split_stats.get("embargo_exclusions", 0)
+        )
+        quality_rep["reconciliation_passed"] = reconciled
+        quality_rep["purge_exclusions"] = split_stats.get("purge_exclusions", 0)
+        quality_rep["embargo_exclusions"] = split_stats.get("embargo_exclusions", 0)
+
+        if quality_rep["quality_status"] != "PASSED" or leakage_rep["leakage_status"] != "PASSED" or not reconciled:
             raise RuntimeError(f"ML dataset validation failed: quality={quality_rep}, leakage={leakage_rep}")
 
         prof_slug = "derivatives" if prof.require_derivatives else "spot"
-        export_dir = Path(cfg.resource_limits.export_root_dir) / cfg.dataset_version / horizon.name / prof_slug
+        export_dir = Path(cfg.resource_limits.export_root_dir) / cfg.dataset_version / horizon.name / f"{prof_slug}_{meta['content_hash'][:8]}"
         dataset_uid = f"{cfg.dataset_version}_{horizon.name}_{prof_slug}_{meta['content_hash'][:10]}"
 
         split_manifest: dict[str, Any] = {}
@@ -140,7 +161,7 @@ def build_and_export_ml_dataset(
             "feature_list": all_feat_cols,
             "content_hash": meta["content_hash"],
             "configuration_hash": cfg.config_hash,
-            "git_commit": _git_commit(),
+            "git_commit": _git_commit(git_commit),
         }
         feature_schema_json = [
             {

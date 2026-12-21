@@ -12,6 +12,7 @@ _REGIME_MAP = {
 def extract_volatility_features(
     f_5m: dict[str, Any] | None,
     m_ctx_5m: dict[str, Any] | None,
+    vix_pct_change_5m: float | None,
     rv_1h: float | None,
     rv_1d: float | None,
     close_price: float,
@@ -30,7 +31,7 @@ def extract_volatility_features(
         "kc_position_5m": kc_pos,
         "hv_20_5m": float(f_5m["hv_20"]) if (f_5m and f_5m.get("hv_20") is not None) else None,
         "vix_close": float(m_ctx_5m["vix_value"]) if (m_ctx_5m and m_ctx_5m.get("vix_value") is not None) else None,
-        "vix_intraday_change_pct": float(m_ctx_5m["vix_trend"]) if (m_ctx_5m and isinstance(m_ctx_5m.get("vix_trend"), (int, float))) else None,
+        "vix_intraday_change_pct": float(vix_pct_change_5m) if vix_pct_change_5m is not None else None,
         "rv_5m": float(m_ctx_5m["realized_volatility"]) if (m_ctx_5m and m_ctx_5m.get("realized_volatility") is not None) else None,
         "rv_1h": float(rv_1h) if rv_1h is not None else None,
         "rv_1d": float(rv_1d) if rv_1d is not None else None,

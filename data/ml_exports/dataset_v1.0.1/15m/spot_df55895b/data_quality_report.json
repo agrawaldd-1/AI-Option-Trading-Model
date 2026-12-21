@@ -1,0 +1,25 @@
+{
+  "quality_status": "PASSED",
+  "row_count": 83337,
+  "duplicate_timestamps": 0,
+  "missing_required_columns": {},
+  "infinite_required_columns": {},
+  "infinite_optional_columns": {},
+  "constant_columns": [
+    "vwap_available_flag"
+  ],
+  "optional_missing_rates": {
+    "ret_3_5m": 0.0143,
+    "ret_6_5m": 0.0571,
+    "ret_12_5m": 0.1428
+  },
+  "class_distribution": {
+    "SIDEWAYS": 59141,
+    "DOWN": 12190,
+    "UP": 12006
+  },
+  "missing_classes": [],
+  "reconciliation_passed": true,
+  "purge_exclusions": 0,
+  "embargo_exclusions": 18
+}

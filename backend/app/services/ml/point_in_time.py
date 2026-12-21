@@ -1,14 +1,14 @@
 import hashlib
 from bisect import bisect_right
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Any
 
 import pandas as pd
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models.chart_patterns import DetectedChartPattern
+from app.models.chart_patterns import ChartPatternLifecycleEvent, DetectedChartPattern
 from app.models.features import MarketFeature
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
@@ -118,6 +118,7 @@ def assemble_point_in_time_dataset(
 
     av_1d, f_1d_list, src_1d = _load_feats("1d")
     av_1h, f_1h_list, src_1h = _load_feats("1h")
+    av_15m, f_15m_list, src_15m = _load_feats("15m")
     av_5m, f_5m_list, src_5m = _load_feats("5m")
 
     # 3. Load StructureStateSnapshots
@@ -177,13 +178,29 @@ def assemble_point_in_time_dataset(
     cand_av = [r[0] for r in cand_rows]
     cand_objs = [{"confirmed_at": r[0], "direction": r[1], "expired_at": None, "invalidated_at": r[2]} for r in cand_rows]
 
+    # Load causal RETEST_CONFIRMED lifecycle events (never read terminal retest_status)
+    retest_rows = list(
+        db.execute(
+            select(ChartPatternLifecycleEvent.chart_pattern_id, ChartPatternLifecycleEvent.available_at)
+            .where(
+                (ChartPatternLifecycleEvent.event_type == "RETEST_CONFIRMED")
+                | (ChartPatternLifecycleEvent.new_status == "RETEST_CONFIRMED")
+            )
+            .order_by(ChartPatternLifecycleEvent.available_at.asc())
+        ).all()
+    )
+    retest_map: dict[int, datetime] = {}
+    for cp_id, r_av in retest_rows:
+        if cp_id not in retest_map:
+            retest_map[int(cp_id)] = r_av
+
     cp_avail_col = func.greatest(DetectedChartPattern.available_at, DetectedChartPattern.confirmed_at)
     cp_rows = list(
         db.execute(
             select(
+                DetectedChartPattern.id,
                 cp_avail_col,
                 DetectedChartPattern.breakout_direction,
-                DetectedChartPattern.retest_status,
                 DetectedChartPattern.geometry_score,
                 DetectedChartPattern.invalidation_level,
                 DetectedChartPattern.expired_at,
@@ -198,12 +215,13 @@ def assemble_point_in_time_dataset(
             .order_by(cp_avail_col.asc())
         ).all()
     )
-    cp_av = [r[0] for r in cp_rows]
+    cp_av = [r[1] for r in cp_rows]
     cp_objs = [
         {
-            "confirmed_at": r[0],
-            "breakout_direction": r[1],
-            "retest_status": r[2],
+            "id": r[0],
+            "confirmed_at": r[1],
+            "breakout_direction": r[2],
+            "retest_confirmed_at": retest_map.get(int(r[0])),
             "geometry_score": r[3],
             "invalidation_level": r[4],
             "expired_at": r[5],
@@ -272,7 +290,7 @@ def assemble_point_in_time_dataset(
     def _load_rv(tf: str):
         rows = list(
             db.execute(
-                select(VolatilitySnapshot.available_at, VolatilitySnapshot.realized_volatility)
+                select(VolatilitySnapshot.available_at, VolatilitySnapshot.realized_volatility, VolatilitySnapshot.vix_pct_change)
                 .where(
                     VolatilitySnapshot.underlying == config.underlying,
                     VolatilitySnapshot.timeframe == tf,
@@ -281,10 +299,11 @@ def assemble_point_in_time_dataset(
                 .order_by(VolatilitySnapshot.available_at.asc())
             ).all()
         )
-        return [r[0] for r in rows], [r[1] for r in rows]
+        return [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows]
 
-    rv1h_av, rv1h_vals = _load_rv("1h")
-    rv1d_av, rv1d_vals = _load_rv("1d")
+    rv5m_av, _, vix_pct_5m_vals = _load_rv("5m")
+    rv1h_av, rv1h_vals, _ = _load_rv("1h")
+    rv1d_av, rv1d_vals, _ = _load_rv("1d")
 
     # 6. Load lagged EOD derivatives (only if include_deriv)
     oca_av: list[datetime] = []
@@ -367,23 +386,46 @@ def assemble_point_in_time_dataset(
 
         # Point-in-time feature lookups (strictly <= as_of)
         i_5m = bisect_right(av_5m, as_of) - 1
+        i_15m = bisect_right(av_15m, as_of) - 1
         i_1h = bisect_right(av_1h, as_of) - 1
         i_1d = bisect_right(av_1d, as_of) - 1
-        if i_5m < 0 or i_1h < 0 or i_1d < 0:
+        if i_5m < 0 or i_15m < 0 or i_1h < 0 or i_1d < 0:
             rej_counts["MISSING_MANDATORY_FEATURE_HISTORY"] += 1
             continue
 
         f_5m = f_5m_list[i_5m]
+        f_15m = f_15m_list[i_15m]
         f_1h = f_1h_list[i_1h]
         f_1d = f_1d_list[i_1d]
 
-        if f_5m["_quality_status"] == "INVALID" or f_1h["_quality_status"] == "INVALID" or f_1d["_quality_status"] == "INVALID":
+        if (
+            f_5m["_quality_status"] == "INVALID"
+            or f_15m["_quality_status"] == "INVALID"
+            or f_1h["_quality_status"] == "INVALID"
+            or f_1d["_quality_status"] == "INVALID"
+        ):
             rej_counts["INVALID_UPSTREAM_FEATURE"] += 1
             continue
 
         if (as_of - f_5m["_available_at"]) > timedelta(minutes=mvp.max_5m_feature_age_minutes):
             rej_counts["STALE_5M_FEATURE"] += 1
             continue
+        if (as_of - f_15m["_available_at"]) > timedelta(minutes=mvp.max_15m_feature_age_minutes):
+            rej_counts["STALE_15M_FEATURE"] += 1
+            continue
+
+        f1h_ist = f_1h["_available_at"].astimezone(IST)
+        as_of_ist = as_of.astimezone(IST)
+        if f1h_ist.date() == d_ist:
+            if (as_of - f_1h["_available_at"]) > timedelta(minutes=mvp.max_1h_feature_age_minutes):
+                rej_counts["STALE_1H_FEATURE"] += 1
+                continue
+        else:
+            td_diff_1h = _trading_days_between(f1h_ist.date(), d_ist)
+            if td_diff_1h > 1 or (td_diff_1h == 1 and as_of_ist.time() >= time(10, 20)):
+                rej_counts["STALE_1H_FEATURE"] += 1
+                continue
+
         if _trading_days_between(f_1d["_available_at"].astimezone(IST).date(), d_ist) > mvp.max_daily_feature_age_trading_days:
             rej_counts["STALE_1D_FEATURE"] += 1
             continue
@@ -416,6 +458,8 @@ def assemble_point_in_time_dataset(
         # Volatility / MarketContext
         i_mcs = bisect_right(mcs_av, as_of) - 1
         m_ctx = mcs_objs[i_mcs] if i_mcs >= 0 else None
+        i_r5m = bisect_right(rv5m_av, as_of) - 1
+        vix_pct_5m = vix_pct_5m_vals[i_r5m] if i_r5m >= 0 else None
         i_r1h = bisect_right(rv1h_av, as_of) - 1
         i_r1d = bisect_right(rv1d_av, as_of) - 1
         rv_1h = rv1h_vals[i_r1h] if i_r1h >= 0 else None
@@ -442,7 +486,7 @@ def assemble_point_in_time_dataset(
 
         feat_dict: dict[str, Any] = {}
         feat_dict.update(extract_price_features(bars, idx, sess_open, sess_high, sess_low, gap_pct))
-        feat_dict.update(extract_technical_features(f_5m, f_1h, f_1d, bar.close))
+        feat_dict.update(extract_technical_features(f_5m, f_15m, f_1h, f_1d, bar.close))
         feat_dict.update(extract_pattern_features(cands_win, cp_win, as_of, bar.close))
         feat_dict.update(
             extract_structure_features(
@@ -455,7 +499,7 @@ def assemble_point_in_time_dataset(
             )
         )
         feat_dict.update(extract_setup_features(st_win))
-        feat_dict.update(extract_volatility_features(f_5m, m_ctx, rv_1h, rv_1d, bar.close))
+        feat_dict.update(extract_volatility_features(f_5m, m_ctx, vix_pct_5m, rv_1h, rv_1d, bar.close))
         feat_dict.update(extract_session_features(bar, f_5m))
         if include_deriv:
             feat_dict.update(extract_derivatives_features(deriv_ctx, as_of, bar.close))
@@ -468,6 +512,7 @@ def assemble_point_in_time_dataset(
 
         max_src_av = max(
             f_5m["_available_at"],
+            f_15m["_available_at"],
             f_1h["_available_at"],
             f_1d["_available_at"],
             deriv_ctx["available_at"] if deriv_ctx else as_of,
@@ -492,9 +537,24 @@ def assemble_point_in_time_dataset(
             "future_range_pct": fut_rng,
         }
         records.append(row)
-        h_hash.update(f"{bar.timestamp.isoformat()}:{lbl}:{fwd_ret:.6f}|".encode("utf-8"))
+        feat_vals_sig = ",".join(f"{k}={feat_dict[k]}" for k in sorted(feat_dict.keys()))
+        h_hash.update(f"{bar.timestamp.isoformat()}:{lbl}:{fwd_ret:.6f}:{feat_vals_sig}|".encode("utf-8"))
 
     df = pd.DataFrame(records)
+    source_identities = {
+        "features_1d": src_1d,
+        "features_1h": src_1h,
+        "features_15m": src_15m,
+        "features_5m": src_5m,
+        "structure_5m": sds_5m,
+        "structure_15m": sds_15m,
+        "structure_1h": sds_1h,
+        "structure_1d": sds_1d,
+        "volatility_5m": mcs_ds,
+        "options_eod": oca_ds if include_deriv else None,
+        "eod_availability_assumption": "18:00 IST assumed (not independently verified historical exchange publication timestamps)",
+    }
+    h_hash.update(f"config={config.config_hash}:sources={source_identities}".encode("utf-8"))
     meta = {
         "total_source_rows": len(bars),
         "accepted_rows": len(df),
@@ -504,17 +564,6 @@ def assemble_point_in_time_dataset(
         "required_cols": required_cols,
         "optional_cols": optional_cols,
         "content_hash": h_hash.hexdigest()[:24],
-        "source_dataset_identities": {
-            "features_1d": src_1d,
-            "features_1h": src_1h,
-            "features_5m": src_5m,
-            "structure_5m": sds_5m,
-            "structure_15m": sds_15m,
-            "structure_1h": sds_1h,
-            "structure_1d": sds_1d,
-            "volatility_5m": mcs_ds,
-            "options_eod": oca_ds if include_deriv else None,
-            "eod_availability_assumption": "18:00 IST assumed (not independently verified historical exchange publication timestamps)",
-        },
+        "source_dataset_identities": source_identities,
     }
     return df, meta

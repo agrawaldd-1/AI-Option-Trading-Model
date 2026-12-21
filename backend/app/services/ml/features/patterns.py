@@ -18,7 +18,11 @@ def extract_pattern_features(
 
     cp_bull = sum(1 for p in chart_pats if p.get("breakout_direction") == "BULLISH")
     cp_bear = sum(1 for p in chart_pats if p.get("breakout_direction") == "BEARISH")
-    cp_ret = sum(1 for p in chart_pats if p.get("retest_status") == "RETEST_CONFIRMED")
+    # Causal retest confirmation ONLY: never read terminal retest_status
+    cp_ret = sum(
+        1 for p in chart_pats
+        if p.get("retest_confirmed_at") is not None and p["retest_confirmed_at"] <= as_of
+    )
     cp_max_geo = max((float(p.get("geometry_score") or 0.0) for p in chart_pats), default=0.0)
     cp_inv_dists = [
         abs(close_price - float(p["invalidation_level"])) / close_price

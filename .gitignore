@@ -40,3 +40,6 @@ nse_fo_options_3yr/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Portable Colab bundle ZIP
+nifty_ml_colab_bundle.zip

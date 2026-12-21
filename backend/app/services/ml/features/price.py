@@ -24,6 +24,8 @@ def extract_price_features(
         prev = bars[idx - k]
         if prev.timestamp.astimezone(IST).date() != b.timestamp.astimezone(IST).date() or prev.close <= 0:
             return None
+        if (b.timestamp - prev.timestamp).total_seconds() != 300 * k:
+            return None
         return (c - prev.close) / prev.close
 
     r1 = _ret(1)

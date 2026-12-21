@@ -10,3 +10,12 @@
   - `DERIVATIVES_ENRICHED_RESEARCH` (`15m`, `104` features): `51,264` accepted / `38,511` rejected (`train=30,744`, `val=7,698`, `cal=5,106`, `test=7,698`).
 - **Quality & Leakage Audits:** `quality_status="PASSED"`, `leakage_status="PASSED"` (`0` violations across all 4 exports).
 - **Phase 11B & 11C:** `training/` modules, unified Google Colab notebook (`notebooks/nifty_options_ai_phase11_colab_training.ipynb`), `/api/v1/ml/*` endpoints, and `/ml` React dashboard (`NOT_TRAINED`) ready.
+
+
+## Phase 11A.1 Updates (`dataset_v1.0.1`)
+- **Immutable Exports (`data/ml_exports/dataset_v1.0.1/`):**
+  - `Spot 15m` (`99` features): `83,337` accepted / `6,438` rejected (`df55895b69be48f8458ea085`).
+  - `Spot 30m` (`99` features): `79,764` accepted / `10,011` rejected (`2715a26e3ea5f792b34eb4fb`).
+  - `Spot 60m` (`99` features): `72,618` accepted / `17,157` rejected (`666b1377cfe71cc4f4afbfc9`).
+  - `Derivatives 15m` (`108` features): `49,840` accepted / `39,935` rejected (`52e1a21d361965460c66560b`).
+- **Portable Colab Bundle:** `nifty_ml_colab_bundle.zip` (`ml_exports/dataset_v1.0.1/`, `training/`, `notebooks/`, `configs/ml.yaml`).
