@@ -1,0 +1,938 @@
+[
+  {
+    "feature_name": "ret_1_5m",
+    "dtype": "float64",
+    "source_module": "ml.features.price",
+    "timeframe": "5m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "ret_3_5m",
+    "dtype": "float64",
+    "source_module": "ml.features.price",
+    "timeframe": "5m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "ret_6_5m",
+    "dtype": "float64",
+    "source_module": "ml.features.price",
+    "timeframe": "5m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "ret_12_5m",
+    "dtype": "float64",
+    "source_module": "ml.features.price",
+    "timeframe": "5m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "log_ret_1_5m",
+    "dtype": "float64",
+    "source_module": "ml.features.price",
+    "timeframe": "5m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "candle_range_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.price",
+    "timeframe": "5m",
+    "warmup_bars": 1,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "candle_body_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.price",
+    "timeframe": "5m",
+    "warmup_bars": 1,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "upper_wick_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.price",
+    "timeframe": "5m",
+    "warmup_bars": 1,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "lower_wick_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.price",
+    "timeframe": "5m",
+    "warmup_bars": 1,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "dist_session_open_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.price",
+    "timeframe": "5m",
+    "warmup_bars": 1,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "dist_session_high_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.price",
+    "timeframe": "5m",
+    "warmup_bars": 1,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "dist_session_low_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.price",
+    "timeframe": "5m",
+    "warmup_bars": 1,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "opening_gap_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.price",
+    "timeframe": "5m",
+    "warmup_bars": 1,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "dist_ema_5_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "dist_ema_21_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "dist_sma_50_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "dist_sma_200_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "ema_ribbon_alignment_num",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "ema_ribbon_spread",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "adx_14",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "plus_di_14",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "minus_di_14",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "supertrend_direction",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "htf_1h_ema_ribbon",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "htf_1h_supertrend",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "htf_1d_ema_ribbon",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "htf_1d_supertrend",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "htf_alignment_score",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 200,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "rsi_14",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "rsi_slope",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "macd_hist",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "stoch_rsi_k",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "roc_5",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "roc_20",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "cci_20",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "williams_r_14",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "dist_pdh_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "dist_pdl_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "dist_pdc_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "dist_pivot_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "cpr_width_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "dist_orh_15_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "dist_orl_15_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "dist_pwh_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "dist_pwl_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "dist_nearest_res_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "dist_nearest_sup_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.technical",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "atr_pct_5m",
+    "dtype": "float64",
+    "source_module": "ml.features.volatility",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "bb_bandwidth_5m",
+    "dtype": "float64",
+    "source_module": "ml.features.volatility",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "bb_pct_b_5m",
+    "dtype": "float64",
+    "source_module": "ml.features.volatility",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "kc_position_5m",
+    "dtype": "float64",
+    "source_module": "ml.features.volatility",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "hv_20_5m",
+    "dtype": "float64",
+    "source_module": "ml.features.volatility",
+    "timeframe": "5m",
+    "warmup_bars": 20,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "vix_close",
+    "dtype": "float64",
+    "source_module": "ml.features.volatility",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "vix_intraday_change_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.volatility",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "rv_5m",
+    "dtype": "float64",
+    "source_module": "ml.features.volatility",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "rv_1h",
+    "dtype": "float64",
+    "source_module": "ml.features.volatility",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "rv_1d",
+    "dtype": "float64",
+    "source_module": "ml.features.volatility",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "vol_regime_num",
+    "dtype": "float64",
+    "source_module": "ml.features.volatility",
+    "timeframe": "5m/1h/1d",
+    "warmup_bars": 20,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "cand_bull_count",
+    "dtype": "float64",
+    "source_module": "ml.features.patterns",
+    "timeframe": "5m/15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "cand_bear_count",
+    "dtype": "float64",
+    "source_module": "ml.features.patterns",
+    "timeframe": "5m/15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "cand_neutral_count",
+    "dtype": "float64",
+    "source_module": "ml.features.patterns",
+    "timeframe": "5m/15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "cand_net_score",
+    "dtype": "float64",
+    "source_module": "ml.features.patterns",
+    "timeframe": "5m/15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "cand_bars_since_confirm",
+    "dtype": "float64",
+    "source_module": "ml.features.patterns",
+    "timeframe": "5m/15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "cp_bull_count",
+    "dtype": "float64",
+    "source_module": "ml.features.patterns",
+    "timeframe": "15m/1h",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "cp_bear_count",
+    "dtype": "float64",
+    "source_module": "ml.features.patterns",
+    "timeframe": "15m/1h",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "cp_retest_confirmed_count",
+    "dtype": "float64",
+    "source_module": "ml.features.patterns",
+    "timeframe": "15m/1h",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "cp_max_geometry_score",
+    "dtype": "float64",
+    "source_module": "ml.features.patterns",
+    "timeframe": "15m/1h",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "cp_nearest_invalidation_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.patterns",
+    "timeframe": "15m/1h",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "cp_age_minutes",
+    "dtype": "float64",
+    "source_module": "ml.features.patterns",
+    "timeframe": "15m/1h",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "struct_5m_num",
+    "dtype": "float64",
+    "source_module": "ml.features.structure",
+    "timeframe": "5m/15m/1h/1d",
+    "warmup_bars": 5,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "struct_15m_num",
+    "dtype": "float64",
+    "source_module": "ml.features.structure",
+    "timeframe": "5m/15m/1h/1d",
+    "warmup_bars": 5,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "struct_1h_num",
+    "dtype": "float64",
+    "source_module": "ml.features.structure",
+    "timeframe": "5m/15m/1h/1d",
+    "warmup_bars": 5,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "struct_1d_num",
+    "dtype": "float64",
+    "source_module": "ml.features.structure",
+    "timeframe": "5m/15m/1h/1d",
+    "warmup_bars": 5,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "dist_last_swing_high_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.structure",
+    "timeframe": "5m/15m/1h/1d",
+    "warmup_bars": 5,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "dist_last_swing_low_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.structure",
+    "timeframe": "5m/15m/1h/1d",
+    "warmup_bars": 5,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "premium_discount_num",
+    "dtype": "float64",
+    "source_module": "ml.features.structure",
+    "timeframe": "5m/15m/1h/1d",
+    "warmup_bars": 5,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "active_bos_bull",
+    "dtype": "float64",
+    "source_module": "ml.features.structure",
+    "timeframe": "5m/15m/1h/1d",
+    "warmup_bars": 5,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "active_bos_bear",
+    "dtype": "float64",
+    "source_module": "ml.features.structure",
+    "timeframe": "5m/15m/1h/1d",
+    "warmup_bars": 5,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "active_choch_bull",
+    "dtype": "float64",
+    "source_module": "ml.features.structure",
+    "timeframe": "5m/15m/1h/1d",
+    "warmup_bars": 5,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "active_choch_bear",
+    "dtype": "float64",
+    "source_module": "ml.features.structure",
+    "timeframe": "5m/15m/1h/1d",
+    "warmup_bars": 5,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "setup_orb_dir",
+    "dtype": "float64",
+    "source_module": "ml.features.setups",
+    "timeframe": "15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "setup_pdhl_dir",
+    "dtype": "float64",
+    "source_module": "ml.features.setups",
+    "timeframe": "15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "setup_retest_dir",
+    "dtype": "float64",
+    "source_module": "ml.features.setups",
+    "timeframe": "15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "setup_pullback_dir",
+    "dtype": "float64",
+    "source_module": "ml.features.setups",
+    "timeframe": "15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "setup_false_bo_dir",
+    "dtype": "float64",
+    "source_module": "ml.features.setups",
+    "timeframe": "15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "setup_gap_dir",
+    "dtype": "float64",
+    "source_module": "ml.features.setups",
+    "timeframe": "15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "setup_cpr_pivot_dir",
+    "dtype": "float64",
+    "source_module": "ml.features.setups",
+    "timeframe": "15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "setup_range_bo_dir",
+    "dtype": "float64",
+    "source_module": "ml.features.setups",
+    "timeframe": "15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "setup_active_count",
+    "dtype": "float64",
+    "source_module": "ml.features.setups",
+    "timeframe": "15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "vwap_available_flag",
+    "dtype": "float64",
+    "source_module": "ml.features.setups",
+    "timeframe": "15m",
+    "warmup_bars": 0,
+    "missing_policy": "PRESERVE_FLAG",
+    "required": false
+  },
+  {
+    "feature_name": "minutes_since_open",
+    "dtype": "float64",
+    "source_module": "ml.features.session",
+    "timeframe": "5m",
+    "warmup_bars": 0,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "minutes_until_close",
+    "dtype": "float64",
+    "source_module": "ml.features.session",
+    "timeframe": "5m",
+    "warmup_bars": 0,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "day_of_week",
+    "dtype": "float64",
+    "source_module": "ml.features.session",
+    "timeframe": "5m",
+    "warmup_bars": 0,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "session_progress",
+    "dtype": "float64",
+    "source_module": "ml.features.session",
+    "timeframe": "5m",
+    "warmup_bars": 0,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "is_expiry_day",
+    "dtype": "float64",
+    "source_module": "ml.features.session",
+    "timeframe": "5m",
+    "warmup_bars": 0,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "deriv_pcr_oi",
+    "dtype": "float64",
+    "source_module": "ml.features.derivatives",
+    "timeframe": "1d_eod",
+    "warmup_bars": 0,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "deriv_pcr_volume",
+    "dtype": "float64",
+    "source_module": "ml.features.derivatives",
+    "timeframe": "1d_eod",
+    "warmup_bars": 0,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "deriv_pcr_oi_change",
+    "dtype": "float64",
+    "source_module": "ml.features.derivatives",
+    "timeframe": "1d_eod",
+    "warmup_bars": 0,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "deriv_atm_iv",
+    "dtype": "float64",
+    "source_module": "ml.features.derivatives",
+    "timeframe": "1d_eod",
+    "warmup_bars": 0,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "deriv_expected_move_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.derivatives",
+    "timeframe": "1d_eod",
+    "warmup_bars": 0,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "deriv_max_pain_dist_pct",
+    "dtype": "float64",
+    "source_module": "ml.features.derivatives",
+    "timeframe": "1d_eod",
+    "warmup_bars": 0,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "deriv_days_to_expiry",
+    "dtype": "float64",
+    "source_module": "ml.features.derivatives",
+    "timeframe": "1d_eod",
+    "warmup_bars": 0,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "deriv_age_trading_sessions",
+    "dtype": "float64",
+    "source_module": "ml.features.derivatives",
+    "timeframe": "1d_eod",
+    "warmup_bars": 0,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  },
+  {
+    "feature_name": "deriv_available_flag",
+    "dtype": "float64",
+    "source_module": "ml.features.derivatives",
+    "timeframe": "1d_eod",
+    "warmup_bars": 0,
+    "missing_policy": "REJECT_SAMPLE",
+    "required": true
+  }
+]

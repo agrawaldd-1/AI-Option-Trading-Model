@@ -1,0 +1,8 @@
+{
+  "leakage_status": "PASSED",
+  "prohibited_features_found": [],
+  "availability_violations": 0,
+  "chronological_order_violations": 0,
+  "split_overlap_count": 0,
+  "purge_boundary_violations": 0
+}

@@ -30,6 +30,19 @@ from app.models.market_structure import (
     StructureStateSnapshot,
     SwingPoint,
 )
+from app.models.ml import (
+    MLComputationJob,
+    MLDatasetQualityReport,
+    MLDatasetSplit,
+    MLDatasetVersion,
+    MLDriftReport,
+    MLExperiment,
+    MLFeatureDefinition,
+    MLModelEvaluation,
+    MLWalkForwardResult,
+    ModelPrediction,
+    ModelVersion,
+)
 from app.models.options_analysis import (
     ContractSelectionCandidate,
     ContractSelectionRun,

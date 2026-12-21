@@ -37,6 +37,8 @@ services:
       - ./historical:/data/historical:ro
       - ./nse_fo_options_3yr:/data/options:ro
       - ./configs:/configs:ro
+      - ./data:/data/ml_root
+      - ./models:/models
 
   frontend:
     build:

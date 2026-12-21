@@ -5,6 +5,7 @@ from app.api.v1.features import router as features_router
 from app.api.v1.health import router as health_router
 from app.api.v1.market_context import router as market_context_router
 from app.api.v1.market_data import router as market_data_router
+from app.api.v1.ml import router as ml_router
 from app.api.v1.news_events import events_router, news_router
 from app.api.v1.options import router as options_router
 from app.api.v1.patterns import router as patterns_router
@@ -29,3 +30,4 @@ api_router.include_router(news_router)
 api_router.include_router(events_router)
 api_router.include_router(market_context_router)
 api_router.include_router(strategies_router)
+api_router.include_router(ml_router)

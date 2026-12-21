@@ -1,0 +1,42 @@
+{
+  "train": {
+    "rows": 51373,
+    "start": "2022-01-11T06:40:00+00:00",
+    "end": "2024-12-04T09:40:00+00:00",
+    "class_distribution": {
+      "SIDEWAYS": 35577,
+      "DOWN": 7992,
+      "UP": 7804
+    }
+  },
+  "validation": {
+    "rows": 12882,
+    "start": "2024-12-05T04:15:00+00:00",
+    "end": "2025-08-22T09:40:00+00:00",
+    "class_distribution": {
+      "SIDEWAYS": 9144,
+      "UP": 1877,
+      "DOWN": 1861
+    }
+  },
+  "calibration": {
+    "rows": 8562,
+    "start": "2025-08-25T04:15:00+00:00",
+    "end": "2026-02-16T09:40:00+00:00",
+    "class_distribution": {
+      "SIDEWAYS": 6704,
+      "DOWN": 963,
+      "UP": 895
+    }
+  },
+  "test": {
+    "rows": 12882,
+    "start": "2026-02-17T04:15:00+00:00",
+    "end": "2026-11-09T09:40:00+00:00",
+    "class_distribution": {
+      "SIDEWAYS": 8838,
+      "DOWN": 2049,
+      "UP": 1995
+    }
+  }
+}

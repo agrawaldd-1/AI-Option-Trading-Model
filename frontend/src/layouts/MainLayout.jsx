@@ -54,6 +54,9 @@ export default function MainLayout({ children }) {
               <NavLink to="/strategies" className={navLinkClass}>
                 Strategies
               </NavLink>
+              <NavLink to="/ml" className={navLinkClass}>
+                ML Pipeline
+              </NavLink>
             </nav>
           </div>
 

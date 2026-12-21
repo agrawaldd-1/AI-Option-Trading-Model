@@ -1,0 +1,164 @@
+version: "1.0.0"
+feature_schema_version: "1.0.0"
+label_schema_version: "1.0.0"
+dataset_version: "dataset_v1.0.0"
+underlying: "NIFTY"
+decision_timeframe: "5m"
+random_seed: 42
+
+upstream_versions:
+  features: "1.0.1"
+  candlestick_patterns: "1.0.0"
+  market_structure: "1.0.1"
+  intraday_setups: "1.0.1"
+  chart_patterns: "1.0.1"
+  options_analysis: "1.0.1"
+  volatility: "1.0.1"
+  strategies: "1.0.3"
+
+forecast_horizons:
+  - name: "15m"
+    bars: 3
+    minutes: 15
+    neutral_band_method: "FIXED_PCT"
+    neutral_threshold_pct: 0.0010
+    atr_multiplier: 0.50
+  - name: "30m"
+    bars: 6
+    minutes: 30
+    neutral_band_method: "FIXED_PCT"
+    neutral_threshold_pct: 0.0015
+    atr_multiplier: 0.75
+  - name: "60m"
+    bars: 12
+    minutes: 60
+    neutral_band_method: "FIXED_PCT"
+    neutral_threshold_pct: 0.0020
+    atr_multiplier: 1.00
+
+default_horizon: "15m"
+
+feature_groups:
+  price_action: true
+  trend: true
+  momentum: true
+  volatility: true
+  price_levels: true
+  candlestick_patterns: true
+  chart_patterns: true
+  market_structure: true
+  intraday_setups: true
+  derivatives: true
+  session_context: true
+  market_breadth: false
+
+research_profiles:
+  SPOT_RESEARCH_BASELINE:
+    enabled: true
+    description: "NIFTY 5M/15M/1H/1D spot, technical, structure, pattern, and India VIX baseline"
+    require_derivatives: false
+    require_live_feed: false
+  DERIVATIVES_ENRICHED_RESEARCH:
+    enabled: true
+    description: "Spot baseline enriched with lagged EOD Phase 8.1 options context (assumed 18:00 IST availability)"
+    require_derivatives: true
+    require_live_feed: false
+  LIVE_ENRICHED_RESEARCH:
+    enabled: false
+    description: "Reserved for live intraday options chain, bid-ask spreads, live OI, news, and VWAP; unavailable while FYERS is deferred"
+    require_derivatives: true
+    require_live_feed: true
+
+split_policy:
+  train_ratio: 0.60
+  validation_ratio: 0.15
+  calibration_ratio: 0.10
+  test_ratio: 0.15
+  embargo_bars: 6
+  purge_overlapping_horizons: true
+
+walk_forward:
+  n_folds: 4
+  mode: "EXPANDING"
+  min_train_sessions: 120
+  embargo_bars: 6
+
+missing_value_policy:
+  mandatory_features_action: "REJECT_SAMPLE"
+  optional_features_action: "PRESERVE_FLAG"
+  vwap_when_zero_volume: "UNAVAILABLE"
+  news_when_absent: "UNAVAILABLE"
+  eod_derivatives_availability_ist: "18:00"
+  max_daily_feature_age_trading_days: 3
+  max_1h_feature_age_minutes: 90
+  max_5m_feature_age_minutes: 10
+  max_15m_feature_age_minutes: 30
+  max_eod_derivatives_lag_trading_sessions: 2
+
+model_families:
+  - name: "MAJORITY_BASELINE"
+    enabled: true
+    priority: 1
+    hyperparameters: {}
+  - name: "TREND_BASELINE"
+    enabled: true
+    priority: 2
+    hyperparameters: {}
+  - name: "LOGISTIC_REGRESSION"
+    enabled: true
+    priority: 3
+    hyperparameters:
+      C: [0.01, 0.1, 1.0, 10.0]
+      max_iter: [1000]
+      class_weight: ["balanced"]
+  - name: "RANDOM_FOREST"
+    enabled: true
+    priority: 4
+    hyperparameters:
+      n_estimators: [150, 300]
+      max_depth: [6, 10, 14]
+      min_samples_leaf: [20, 50]
+      class_weight: ["balanced_subsample"]
+  - name: "GRADIENT_BOOSTING"
+    enabled: true
+    priority: 5
+    hyperparameters:
+      n_estimators: [100, 200]
+      learning_rate: [0.05, 0.1]
+      max_depth: [3, 5]
+  - name: "XGBOOST"
+    enabled: true
+    priority: 6
+    hyperparameters:
+      n_estimators: [150, 300]
+      max_depth: [4, 6]
+      learning_rate: [0.03, 0.08]
+      subsample: [0.8]
+      colsample_bytree: [0.8]
+  - name: "LIGHTGBM"
+    enabled: true
+    priority: 7
+    hyperparameters:
+      n_estimators: [150, 300]
+      num_leaves: [15, 31]
+      learning_rate: [0.03, 0.08]
+      min_child_samples: [50]
+
+calibration:
+  enabled: true
+  methods: ["sigmoid", "isotonic"]
+  default_method: "sigmoid"
+  probability_sum_tolerance: 0.0001
+
+acceptance_criteria:
+  require_outperform_majority_macro_f1: true
+  require_outperform_majority_log_loss: true
+  require_valid_calibration: true
+  min_balanced_accuracy: 0.34
+  max_ece: 0.08
+
+resource_limits:
+  max_export_batch_rows: 10000
+  max_local_memory_mb: 3500
+  export_root_dir: "/data/ml_root/ml_exports"
+  artifacts_root_dir: "/models/ml_artifacts"

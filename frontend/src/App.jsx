@@ -2,6 +2,7 @@ import { BrowserRouter, Route, Routes } from "react-router-dom";
 import MainLayout from "./layouts/MainLayout";
 import ChartPatterns from "./pages/ChartPatterns";
 import Dashboard from "./pages/Dashboard";
+import MachineLearning from "./pages/MachineLearning";
 import MarketData from "./pages/MarketData";
 import MarketIntelligence from "./pages/MarketIntelligence";
 import MarketStructure from "./pages/MarketStructure";
@@ -24,6 +25,7 @@ export default function App() {
           <Route path="/options" element={<OptionsChain />} />
           <Route path="/intelligence" element={<MarketIntelligence />} />
           <Route path="/strategies" element={<StrategyEngine />} />
+          <Route path="/ml" element={<MachineLearning />} />
         </Routes>
       </MainLayout>
     </BrowserRouter>

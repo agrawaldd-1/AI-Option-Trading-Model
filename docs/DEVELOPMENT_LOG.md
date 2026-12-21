@@ -239,3 +239,15 @@
   - `SPOT_RESEARCH_BASELINE` (`job_id=9`): `89,775` bars → `15,013` signals (`BUY_CE=7,908`, `BUY_PE=7,105`, `NO_TRADE=74,762`), `108.76s`, `1,886.38 MB` peak RSS.
   - `DERIVATIVES_ENRICHED_RESEARCH` (`job_id=10`): `89,775` bars → `8,876` signals (`BUY_CE=4,592`, `BUY_PE=4,284`, `NO_TRADE=80,899`), `81.89s`, `1,886.38 MB` peak RSS.
 - Verified `pytest -v` (`126 passed` in `55.70s`), `vitest --run` (`8 test files, 9 tests passed`), and `vite build` (`7.07s`). Live trading remains disabled (`LIVE_TRADING_ENABLED=false`), FYERS deferred, and Phase 11 has not started.
+
+
+## Phase 11A — ML Dataset Preparation, Labeling, Export & Colab Readiness (`v1.0.0`)
+- Created `configs/ml.yaml` (`version: "1.0.0"`, `dataset_version: "dataset_v1.0.0"`), strict Pydantic config/schemas (`backend/app/services/ml/{configuration,schemas,profiles,feature_registry,point_in_time}.py`), `8` modular feature extractors (`backend/app/services/ml/features/*`), `3` label modules (`backend/app/services/ml/labels/*`), and dataset/export pipeline (`backend/app/services/ml/datasets/*`).
+- Created `11` Phase 11 PostgreSQL tables in `backend/app/models/ml.py` via Alembic migration `1463d2e29101`.
+- Exported immutable Parquet datasets (`data/ml_exports/dataset_v1.0.0/`) with `quality_status="PASSED"` and `leakage_status="PASSED"` (`0` violations):
+  - `SPOT_RESEARCH_BASELINE 15m` (`dataset_id=5`, `95` features): `85,717` accepted / `4,058` rejected (`train=51,373`, `val=12,882`, `cal=8,562`, `test=12,882`, `28.28s`, `2,462.49 MB` peak RSS).
+  - `SPOT_RESEARCH_BASELINE 30m` (`dataset_id=6`, `95` features): `82,144` accepted / `7,631` rejected (`33.57s`, `2,432.75 MB` peak RSS).
+  - `SPOT_RESEARCH_BASELINE 60m` (`dataset_id=7`, `95` features): `74,998` accepted / `14,777` rejected (`29.82s`, `2,372.07 MB` peak RSS).
+  - `DERIVATIVES_ENRICHED_RESEARCH 15m` (`dataset_id=8`, `104` features): `51,264` accepted / `38,511` rejected (`train=30,744`, `val=7,698`, `cal=5,106`, `test=7,698`, `25.32s`, `2,219.68 MB` peak RSS).
+- Created Phase 11B `training/` modules + `9` Google Colab notebooks (`notebooks/01..09`) and Phase 11C registry/inference/monitoring scaffolds, `/api/v1/ml/*` endpoints, and `/ml` React page (`NOT TRAINED` state).
+- Verified `pytest -v` (`131 passed` in `45.69s`), `vitest --run` (`9 test files, 10 tests passed`), and `vite build`. Local full model training not executed (awaiting Phase 11A dataset approval for Colab); `LIVE_TRADING_ENABLED=false`, FYERS deferred, Phase 12 not started.

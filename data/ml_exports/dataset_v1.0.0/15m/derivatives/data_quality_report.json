@@ -1,0 +1,31 @@
+{
+  "quality_status": "PASSED",
+  "row_count": 51264,
+  "duplicate_timestamps": 0,
+  "missing_required_columns": {},
+  "infinite_required_columns": {},
+  "constant_columns": [
+    "deriv_available_flag",
+    "vix_intraday_change_pct",
+    "active_bos_bull",
+    "active_bos_bear",
+    "active_choch_bull",
+    "active_choch_bear",
+    "vwap_available_flag"
+  ],
+  "optional_missing_rates": {
+    "ret_1_5m": 0.0139,
+    "ret_3_5m": 0.0417,
+    "ret_6_5m": 0.0833,
+    "ret_12_5m": 0.1667,
+    "log_ret_1_5m": 0.0139,
+    "dist_orh_15_pct": 0.0278,
+    "dist_orl_15_pct": 0.0278,
+    "vix_intraday_change_pct": 1.0
+  },
+  "class_distribution": {
+    "SIDEWAYS": 36666,
+    "DOWN": 7357,
+    "UP": 7241
+  }
+}
