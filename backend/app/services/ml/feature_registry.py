@@ -5,7 +5,7 @@ def build_feature_registry(
     *,
     include_derivatives: bool = False,
     include_directional: bool = False,
-    schema_version: str = "1.1.0",
+    schema_version: str = "1.1.1",
 ) -> list[MLFeatureDefinitionSpec]:
     """Return the complete versioned ML feature registry with provenance, warm-up, and missing policies."""
     specs: list[MLFeatureDefinitionSpec] = []

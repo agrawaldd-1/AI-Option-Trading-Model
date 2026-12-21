@@ -17,15 +17,18 @@ def precompute_universe_breadth_matrix(
         return pd.DataFrame()
 
     df = stock_closes.sort_index().astype("float64")
-    # Same-session consecutive 5m, 15m (3 bars), 30m (6 bars) returns
+    # Same-session consecutive 5m, 15m (3 bars), 30m (6 bars) returns with intermediate candle checks
     idx_s = pd.Series(df.index, index=df.index)
     same_1 = (idx_s - idx_s.shift(1)).dt.total_seconds() == 300
     same_3 = (idx_s - idx_s.shift(3)).dt.total_seconds() == 900
     same_6 = (idx_s - idx_s.shift(6)).dt.total_seconds() == 1800
 
+    consec_3 = df.notna() & df.shift(1).notna() & df.shift(2).notna() & df.shift(3).notna()
+    consec_6 = consec_3 & df.shift(4).notna() & df.shift(5).notna() & df.shift(6).notna()
+
     ret_5m = df.pct_change(1, fill_method=None).where(same_1, np.nan)
-    ret_15m = df.pct_change(3, fill_method=None).where(same_3, np.nan)
-    ret_30m = df.pct_change(6, fill_method=None).where(same_6, np.nan)
+    ret_15m = df.pct_change(3, fill_method=None).where(consec_3.mul(same_3, axis=0), np.nan)
+    ret_30m = df.pct_change(6, fill_method=None).where(consec_6.mul(same_6, axis=0), np.nan)
 
     valid_5m = ret_5m.notna()
     active_5m = valid_5m.sum(axis=1).astype("float64")

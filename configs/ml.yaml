@@ -1,7 +1,7 @@
-version: "1.1.0"
-feature_schema_version: "1.1.0"
+version: "1.1.1"
+feature_schema_version: "1.1.1"
 label_schema_version: "1.0.0"
-dataset_version: "dataset_v1.1.0"
+dataset_version: "dataset_v1.1.1"
 underlying: "NIFTY"
 decision_timeframe: "5m"
 random_seed: 42

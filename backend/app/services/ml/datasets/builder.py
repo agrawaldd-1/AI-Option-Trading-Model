@@ -20,7 +20,11 @@ from app.models.ml import (
 from app.services.ml.configuration import MLConfig, load_ml_config
 from app.services.ml.datasets.export import export_ml_splits_to_parquet
 from app.services.ml.datasets.leakage import audit_ml_leakage
-from app.services.ml.datasets.quality import audit_ml_dataset_quality, compute_split_stability_report
+from app.services.ml.datasets.quality import (
+    audit_ml_dataset_quality,
+    compute_split_stability_report,
+    compute_train_redundancy_report,
+)
 from app.services.ml.datasets.splitting import split_chronological_by_sessions
 from app.services.ml.feature_registry import build_feature_registry
 from app.services.ml.point_in_time import assemble_point_in_time_dataset
@@ -125,6 +129,10 @@ def build_and_export_ml_dataset(
         quality_rep["purge_exclusions"] = split_stats.get("purge_exclusions", 0)
         quality_rep["embargo_exclusions"] = split_stats.get("embargo_exclusions", 0)
         quality_rep["split_stability"] = compute_split_stability_report(splits=splits, feature_cols=all_feat_cols)
+        quality_rep["train_redundancy"] = compute_train_redundancy_report(
+            train_df=splits.get("train", df.iloc[0:0]),
+            feature_cols=all_feat_cols,
+        )
 
         if quality_rep["quality_status"] != "PASSED" or leakage_rep["leakage_status"] != "PASSED" or not reconciled:
             raise RuntimeError(f"ML dataset validation failed: quality={quality_rep}, leakage={leakage_rep}")
@@ -152,6 +160,8 @@ def build_and_export_ml_dataset(
         dataset_manifest = {
             "dataset_uid": dataset_uid,
             "dataset_version": cfg.dataset_version,
+            "holdout_status": "INDEPENDENT_HOLDOUT_PENDING",
+            "holdout_note": "Test split (through 2026-11-09) has been previously examined; independent holdout requires untouched chronological data after 2026-11-09.",
             "underlying": cfg.underlying,
             "research_profile": research_profile,
             "horizon_name": horizon.name,

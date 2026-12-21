@@ -23,9 +23,12 @@ def precompute_sector_participation_matrix(
     same_3 = (idx_s - idx_s.shift(3)).dt.total_seconds() == 900
     same_6 = (idx_s - idx_s.shift(6)).dt.total_seconds() == 1800
 
+    consec_3 = df.notna() & df.shift(1).notna() & df.shift(2).notna() & df.shift(3).notna()
+    consec_6 = consec_3 & df.shift(4).notna() & df.shift(5).notna() & df.shift(6).notna()
+
     r5 = df.pct_change(1, fill_method=None).where(same_1, np.nan)
-    r15 = df.pct_change(3, fill_method=None).where(same_3, np.nan)
-    r30 = df.pct_change(6, fill_method=None).where(same_6, np.nan)
+    r15 = df.pct_change(3, fill_method=None).where(consec_3.mul(same_3, axis=0), np.nan)
+    r30 = df.pct_change(6, fill_method=None).where(consec_6.mul(same_6, axis=0), np.nan)
 
     nifty_al = nifty_closes.reindex(df.index).astype("float64")
     nr5 = nifty_al.pct_change(1, fill_method=None).where(same_1, np.nan)

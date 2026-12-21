@@ -53,23 +53,6 @@ def audit_ml_dataset_quality(
     class_dist = {str(k): int(v) for k, v in df["movement_label"].value_counts().to_dict().items()}
     missing_classes = [c for c in ("UP", "DOWN", "SIDEWAYS") if class_dist.get(c, 0) == 0]
 
-    # High-correlation redundancy check across numeric features (|r| >= 0.95)
-    num_cols = [c for c in (required_cols + optional_cols) if c in df.columns and df[c].nunique(dropna=True) > 1]
-    high_corr_pairs: list[dict[str, Any]] = []
-    if len(num_cols) >= 2 and len(df) >= 10:
-        corr_mat = df[num_cols].astype("float64").corr().abs()
-        upper_cols = corr_mat.columns.tolist()
-        for i_c in range(len(upper_cols)):
-            for j_c in range(i_c + 1, len(upper_cols)):
-                val = corr_mat.iat[i_c, j_c]
-                if np.isfinite(val) and val >= 0.95:
-                    high_corr_pairs.append({
-                        "feature_a": upper_cols[i_c],
-                        "feature_b": upper_cols[j_c],
-                        "abs_corr": round(float(val), 4),
-                    })
-        high_corr_pairs.sort(key=lambda x: x["abs_corr"], reverse=True)
-
     passed = (
         dup_ts == 0
         and len(nan_req) == 0
@@ -87,10 +70,43 @@ def audit_ml_dataset_quality(
         "infinite_optional_columns": inf_opt,
         "constant_columns": constant_cols,
         "optional_missing_rates": optional_missing_rates,
-        "high_correlation_pairs": high_corr_pairs[:50],
-        "high_correlation_pair_count": len(high_corr_pairs),
         "class_distribution": class_dist,
         "missing_classes": missing_classes,
+    }
+
+
+def compute_train_redundancy_report(
+    *,
+    train_df: pd.DataFrame,
+    feature_cols: list[str],
+    threshold: float = 0.95,
+) -> dict[str, Any]:
+    """
+    Compute high-correlation redundancy pairs strictly on the development training split.
+    Never inspects validation, calibration, or test holdout observations.
+    """
+    if train_df is None or train_df.empty:
+        return {"reference_split": "train", "high_correlation_pair_count": 0, "high_correlation_pairs": []}
+    num_cols = [c for c in feature_cols if c in train_df.columns and train_df[c].nunique(dropna=True) > 1]
+    high_corr_pairs: list[dict[str, Any]] = []
+    if len(num_cols) >= 2 and len(train_df) >= 10:
+        corr_mat = train_df[num_cols].astype("float64").corr().abs()
+        upper_cols = corr_mat.columns.tolist()
+        for i_c in range(len(upper_cols)):
+            for j_c in range(i_c + 1, len(upper_cols)):
+                val = corr_mat.iat[i_c, j_c]
+                if np.isfinite(val) and val >= threshold:
+                    high_corr_pairs.append({
+                        "feature_a": upper_cols[i_c],
+                        "feature_b": upper_cols[j_c],
+                        "abs_corr": round(float(val), 4),
+                    })
+        high_corr_pairs.sort(key=lambda x: x["abs_corr"], reverse=True)
+    return {
+        "reference_split": "train",
+        "threshold": threshold,
+        "high_correlation_pair_count": len(high_corr_pairs),
+        "high_correlation_pairs": high_corr_pairs[:50],
     }
 
 

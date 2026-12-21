@@ -64,6 +64,8 @@ def extract_directional_price_features(
         bj = bars[j]
         if bj.timestamp.astimezone(IST).date() != d_ist:
             break
+        if k > 0 and (bars[j + 1].timestamp - bj.timestamp).total_seconds() != 300:
+            break
         rng = bj.high - bj.low
         body_sum += ((bj.close - bj.open) / rng) if rng > 0 else 0.0
         body_cnt += 1

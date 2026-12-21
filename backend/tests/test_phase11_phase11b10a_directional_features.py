@@ -3,29 +3,36 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 
+import pytest
+
 from app.services.ml.configuration import load_ml_config
-from app.services.ml.datasets.quality import audit_ml_dataset_quality, compute_split_stability_report
+from app.services.ml.datasets.quality import (
+    audit_ml_dataset_quality,
+    compute_split_stability_report,
+    compute_train_redundancy_report,
+)
 from app.services.ml.feature_registry import build_feature_registry
 from app.services.ml.features.breadth import precompute_universe_breadth_matrix
 from app.services.ml.features.directional import extract_directional_price_features
 from app.services.ml.features.price import extract_price_features
 from app.services.ml.features.sector import precompute_sector_participation_matrix
+from app.services.ml.point_in_time import build_regular_5m_close_matrix
 from app.services.patterns.geometry import CandleBar
 
 
-def test_ml_config_v110_and_feature_registry_counts() -> None:
+def test_ml_config_v111_and_feature_registry_counts() -> None:
     cfg = load_ml_config()
-    assert cfg.dataset_version == "dataset_v1.1.0"
-    assert cfg.feature_schema_version == "1.1.0"
+    assert cfg.dataset_version == "dataset_v1.1.1"
+    assert cfg.feature_schema_version == "1.1.1"
     assert cfg.research_profiles["SPOT_RESEARCH_BASELINE"].enabled is True
     assert cfg.research_profiles["SPOT_DIRECTIONAL_ENRICHED_RESEARCH"].enabled is True
     assert cfg.research_profiles["SPOT_DIRECTIONAL_ENRICHED_RESEARCH"].require_directional_enrichment is True
     assert cfg.research_profiles["DERIVATIVES_DIRECTIONAL_ENRICHED_RESEARCH"].enabled is True
     assert cfg.research_profiles["LIVE_ENRICHED_RESEARCH"].enabled is False
 
-    base_reg = build_feature_registry(include_derivatives=False, include_directional=False, schema_version="1.1.0")
-    spot_dir_reg = build_feature_registry(include_derivatives=False, include_directional=True, schema_version="1.1.0")
-    deriv_dir_reg = build_feature_registry(include_derivatives=True, include_directional=True, schema_version="1.1.0")
+    base_reg = build_feature_registry(include_derivatives=False, include_directional=False, schema_version="1.1.1")
+    spot_dir_reg = build_feature_registry(include_derivatives=False, include_directional=True, schema_version="1.1.1")
+    deriv_dir_reg = build_feature_registry(include_derivatives=True, include_directional=True, schema_version="1.1.1")
 
     assert len(base_reg) == 99
     assert len(spot_dir_reg) == 148
@@ -174,12 +181,79 @@ def test_quality_audit_detects_high_correlation_and_stability() -> None:
     )
     rep = audit_ml_dataset_quality(df=df, required_cols=["f1", "f2"], optional_cols=["f3"])
     assert rep["quality_status"] == "PASSED"
-    assert rep["high_correlation_pair_count"] >= 1
-    assert rep["high_correlation_pairs"][0]["feature_a"] == "f1"
-    assert rep["high_correlation_pairs"][0]["feature_b"] == "f2"
+    assert "high_correlation_pairs" not in rep
+
+    red = compute_train_redundancy_report(train_df=df.iloc[:15], feature_cols=["f1", "f2", "f3"])
+    assert red["reference_split"] == "train"
+    assert red["high_correlation_pair_count"] >= 1
+    assert red["high_correlation_pairs"][0]["feature_a"] == "f1"
+    assert red["high_correlation_pairs"][0]["feature_b"] == "f2"
 
     stab = compute_split_stability_report(
         splits={"train": df.iloc[:15], "validation": df.iloc[15:]},
         feature_cols=["f1", "f2", "f3"],
     )
     assert stab["comparisons"]["validation"]["shifted_feature_count_ge_0_5_std"] >= 1
+
+
+def test_regular_session_filtering_and_deterministic_conflict_rejection() -> None:
+    # 2024-03-02 is Saturday special session -> must be excluded
+    # 2026-01-05 09:15 IST (03:45 UTC) is valid regular session
+    ts_sat = datetime(2024, 3, 2, 3, 45, tzinfo=timezone.utc)
+    ts_reg = datetime(2026, 1, 5, 3, 45, tzinfo=timezone.utc)
+    ts_after = datetime(2026, 1, 5, 10, 0, tzinfo=timezone.utc)  # 15:30 IST open -> after 15:25
+
+    mat, meta = build_regular_5m_close_matrix(
+        [
+            ("S1", ts_sat, 100.0, "src_a"),
+            ("S1", ts_after, 101.0, "src_a"),
+            ("S1", ts_reg, 102.0, "src_b"),
+            ("S1", ts_reg, 102.0, "src_a"),  # identical duplicate -> deterministic resolution
+        ]
+    )
+    assert meta["excluded_non_regular_candles"] == 2
+    assert meta["duplicate_resolved_count"] == 1
+    assert list(mat.columns) == ["S1"]
+    assert len(mat) == 1
+    assert mat.iloc[0]["S1"] == 102.0
+
+    with pytest.raises(ValueError, match="Conflicting duplicate"):
+        build_regular_5m_close_matrix(
+            [
+                ("S1", ts_reg, 102.0, "src_a"),
+                ("S1", ts_reg, 105.0, "src_b"),
+            ]
+        )
+
+
+def test_intermediate_missing_candle_blocks_15m_returns_and_body_pressure_gap() -> None:
+    t0 = datetime(2026, 1, 5, 3, 50, tzinfo=timezone.utc)
+    idx = pd.DatetimeIndex([t0 + timedelta(minutes=5 * i) for i in range(4)])
+    # S1 has missing intermediate candle at bar 1 -> 15m return at bar 3 MUST be NaN
+    sec_df = pd.DataFrame(
+        {
+            "NSE:NIFTY_AUTO": [100.0, np.nan, 102.0, 103.0],
+            "NSE:NIFTY_BANK": [200.0, 201.0, 202.0, 203.0],
+        },
+        index=idx,
+    )
+    nifty = pd.Series([24000.0, 24010.0, 24020.0, 24030.0], index=idx)
+    sec_res = precompute_sector_participation_matrix(sec_df, nifty)
+    assert pd.isna(sec_res.iloc[3]["sec_auto_ret_15m"])
+    assert pd.notna(sec_res.iloc[3]["sec_bank_ret_15m"])
+
+    # Gap inside 3-bar directional body pressure window -> must return None
+    bars_gap = [
+        CandleBar(timestamp=t0, candle_close_time=t0 + timedelta(minutes=5), open=100.0, high=102.0, low=99.0, close=101.0, volume=0, quality_status="VALID"),
+        CandleBar(timestamp=t0 + timedelta(minutes=10), candle_close_time=t0 + timedelta(minutes=15), open=101.0, high=103.0, low=100.0, close=102.0, volume=0, quality_status="VALID"),
+        CandleBar(timestamp=t0 + timedelta(minutes=15), candle_close_time=t0 + timedelta(minutes=20), open=102.0, high=104.0, low=101.0, close=103.0, volume=0, quality_status="VALID"),
+    ]
+    d_gap = extract_directional_price_features(
+        bars=bars_gap,
+        idx=2,
+        f_5m={"atr_pct": 0.001},
+        tech_feats={},
+        price_feats={"ret_1_5m": 0.01},
+        vix_pct_change_5m=-0.01,
+    )
+    assert d_gap["dir_body_pressure_3"] is None

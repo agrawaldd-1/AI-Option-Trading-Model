@@ -1,6 +1,7 @@
-# Phase 11B.10A — Directional Feature Engineering & Dataset Preparation (`dataset_v1.1.0`)
+# Phase 11B.10A / 11B.10A.1 — Directional Feature Engineering & Dataset Preparation (`dataset_v1.1.1`)
 
-**Status:** Dataset Preparation Complete (No Model Training Executed)  
+**Status:** Dataset Preparation & Correctness Patch Complete (`dataset_v1.1.1`; `dataset_v1.1.0` preserved)  
+**Holdout Status:** `INDEPENDENT_HOLDOUT_PENDING` (test split through `2026-11-09` was previously examined during Phase 11B; independent holdout requires untouched chronological data after `2026-11-09`)  
 **Safety State:** `LIVE_TRADING_ENABLED=false`, `execution_authorized=false`, `training_authorized=false`, `model_status="NOT_TRAINED"`, FYERS integration deferred.
 
 ---
@@ -14,7 +15,8 @@ Inspected PostgreSQL (`market_candles` / `instruments`) and original Parquet dat
 - **India VIX (`NSE:INDIAVIX`):** `89,775` valid 5M candles, `1,452` valid 1D candles, `volume = 0`.
 - **Available NSE Sector Indices (`5`):** `NSE:NIFTY_AUTO`, `NSE:NIFTY_BANK`, `NSE:NIFTY_FMCG`, `NSE:NIFTY_IT`, `NSE:NIFTY_METAL` — `89,834` valid 5M candles each (`2022-01-03` to `2026-11-09`) and `1,452` valid 1D candles each (`2021-01-01` to `2026-11-09`), `volume = 0`.
 - **Available Individual Equities (`57`):** `~89,841–89,842` valid 5M candles each (`2022-01-03` to `2026-11-09`) and `1,452` valid 1D candles each (`2021-01-01` to `2026-11-09`) with genuine non-zero stock volume (`vol > 0`).
-- **Index Membership Provenance:** No effective-dated historical NIFTY 50 constituent membership table exists in PostgreSQL or the source datasets. Accordingly, all breadth features are explicitly labeled **`available-stock-universe breadth`** (computed across the 57 available NSE equities) and **not** historical NIFTY 50 constituent breadth.
+- **Index Membership, Corporate-Action & Survivorship Provenance:** No effective-dated historical NIFTY 50 constituent membership table exists in PostgreSQL or the source datasets. Accordingly, all breadth features are explicitly labeled **`available-stock-universe breadth`** (computed across the static retrospective 57-equity universe, where `JIOFIN` starts later in 2023) and **not** historical NIFTY 50 constituent breadth. Corporate-action adjustment provenance is inherited as-is from the ingested Upstox Parquet files without independent split/bonus verification; survivorship bias and retrospective universe-selection limitations apply.
+- **Regular-Session Reconciliation:** Equity, sector, and VIX 5M candles are explicitly filtered by `is_nse_trading_day(date_ist)` and regular session open time `09:15 <= time_ist <= 15:25`, deterministically resolving identical duplicates by sorted `source_version` and rejecting conflicting close prices. This explicitly excluded `16,701` non-regular equity candles, `1,465` non-regular sector candles, and `225` non-regular VIX candles (e.g., `2024-03-02`, `2024-05-18`, `2025-10-21`, `2026-11-08`).
 
 ---
 
@@ -40,25 +42,29 @@ All `99` baseline spot features (`SPOT_RESEARCH_BASELINE`) and `108` derivatives
 ### 2.3 Non-Duplicate Directional Price Features (`ml.features.directional`, `8` features)
 - **Module:** `backend/app/services/ml/features/directional.py` (`extract_directional_price_features`)
 - **Features:** `dir_atr_norm_ret_1_5m`, `dir_atr_norm_ret_3_5m`, `dir_atr_norm_ret_6_5m`, `dir_trend_slope_5_21`, `dir_return_persistence_6`, `dir_body_pressure_3`, `dir_vix_nifty_divergence_5m`, `dir_mtf_agreement_score`.
-- **Causality & Missingness Rules:** Computed strictly from completed bars `<= idx` within the same IST session and point-in-time Phase 4/9.1 features (`available_at <= t`). Warm-up: `21` bars; missing policy `PRESERVE_FLAG`.
+- **Causality, Gap & VIX Return Rules:**
+  - Computed strictly from completed bars `<= idx` within the same IST session and point-in-time Phase 4/9.1 features (`available_at <= t`).
+  - `dir_body_pressure_3` enforces consecutive `300s` bar spacing across all 3 bars.
+  - `dir_vix_nifty_divergence_5m` compares timestamp-aligned, same-session 5-minute NIFTY return against genuine 5-minute India VIX return (`NSE:INDIAVIX` 5M close-to-close). By contrast, the existing baseline feature `vix_intraday_change_pct` (`VolatilitySnapshot.vix_pct_change`) retains its previous-session-close-based semantics.
+  - Warm-up: `21` bars; missing policy `PRESERVE_FLAG`.
 
 ---
 
-## 3. Exported `dataset_v1.1.0` Summary & Quality Audit
+## 3. Exported `dataset_v1.1.1` Summary, Parity & Quality Audit
 
-All `dataset_v1.0.0` and `dataset_v1.0.1` exports remain untouched. The following `dataset_v1.1.0` Parquet datasets were generated and audited:
+All `dataset_v1.0.0`, `dataset_v1.0.1`, and `dataset_v1.1.0` exports remain untouched. The following `dataset_v1.1.1` Parquet datasets were generated and audited:
 
 | Dataset UID | Profile | Horizon | Source Rows | Accepted | Rejected | Features | Quality & Leakage |
 |---|---|---|---:|---:|---:|---:|---|
-| `dataset_v1.1.0_15m_spot_1e0a99a816` | `SPOT_RESEARCH_BASELINE` | `15m` | 89,775 | 83,337 | 6,438 | 99 | PASSED |
-| `dataset_v1.1.0_30m_spot_8391742bfa` | `SPOT_RESEARCH_BASELINE` | `30m` | 89,775 | 79,764 | 10,011 | 99 | PASSED |
-| `dataset_v1.1.0_15m_spot_directional_56c883a654` | `SPOT_DIRECTIONAL_ENRICHED_RESEARCH` | `15m` | 89,775 | 83,337 | 6,438 | 148 | PASSED |
-| `dataset_v1.1.0_30m_spot_directional_5639ce3540` | `SPOT_DIRECTIONAL_ENRICHED_RESEARCH` | `30m` | 89,775 | 79,764 | 10,011 | 148 | PASSED |
-| `dataset_v1.1.0_15m_derivatives_directional_b7124cedfa` | `DERIVATIVES_DIRECTIONAL_ENRICHED_RESEARCH` | `15m` | 89,775 | 49,840 | 39,935 | 157 | PASSED |
-| `dataset_v1.1.0_30m_derivatives_directional_0f18fd87d4` | `DERIVATIVES_DIRECTIONAL_ENRICHED_RESEARCH` | `30m` | 89,775 | 47,704 | 42,071 | 157 | PASSED |
+| `dataset_v1.1.1_15m_spot_327c3c7286` | `SPOT_RESEARCH_BASELINE` | `15m` | 89,775 | 83,337 | 6,438 | 99 | PASSED |
+| `dataset_v1.1.1_30m_spot_5f28642b8f` | `SPOT_RESEARCH_BASELINE` | `30m` | 89,775 | 79,764 | 10,011 | 99 | PASSED |
+| `dataset_v1.1.1_15m_spot_directional_737715a001` | `SPOT_DIRECTIONAL_ENRICHED_RESEARCH` | `15m` | 89,775 | 83,337 | 6,438 | 148 | PASSED |
+| `dataset_v1.1.1_30m_spot_directional_0419511e41` | `SPOT_DIRECTIONAL_ENRICHED_RESEARCH` | `30m` | 89,775 | 79,764 | 10,011 | 148 | PASSED |
+| `dataset_v1.1.1_15m_derivatives_directional_92afed73df` | `DERIVATIVES_DIRECTIONAL_ENRICHED_RESEARCH` | `15m` | 89,775 | 49,840 | 39,935 | 157 | PASSED |
+| `dataset_v1.1.1_30m_derivatives_directional_051488b9df` | `DERIVATIVES_DIRECTIONAL_ENRICHED_RESEARCH` | `30m` | 89,775 | 47,704 | 42,071 | 157 | PASSED |
 
-### Quality, Missingness, Redundancy & Stability (`15m` Spot Directional)
-- **Leakage Audit:** `0` availability violations, `0` chronological violations, `0` split overlaps, `0` purge boundary violations.
-- **Missingness on new features:** `0.00%` on 5m breadth features (`breadth_advance_count`, `breadth_ad_ratio`, `breadth_pct_above_ema20`, `breadth_pct_above_ema50`, `breadth_valid_coverage_ratio`); `1.43%–5.73%` on 15m/30m same-session return features (expected session-open bars).
-- **High-Correlation Pairs (`|r| >= 0.95`):** `11` pairs detected (e.g., `minutes_since_open` / `minutes_until_close` / `session_progress`, `ret_1_5m` / `log_ret_1_5m`, `breadth_advance_count` / `breadth_pct_pos_5m` `0.9998`, `sec_strength_dispersion_15m` / `sec_leader_laggard_spread_15m` `0.9924`).
-- **Non-Holdout Split Stability (`train` vs `validation` / `calibration`, `test` untouched):** `2` features shifted `>= 0.5 std` in validation (`breadth_valid_coverage_ratio`, `is_expiry_day`) and `5` in calibration (`vix_close`, `breadth_valid_coverage_ratio`, `rv_1d`, `is_expiry_day`, `rv_1h`).
+### Parity, Redundancy & Stability (`dataset_v1.1.1`)
+- **Baseline-vs-Directional Parity:** `100%` matched `decision_timestamp`, `movement_label`, and `forward_return` across all 4 splits (`train`, `validation`, `calibration`, `test`) for both `15m` (`83,337` accepted) and `30m` (`79,764` accepted).
+- **Leakage Audit:** `0` availability violations (including directional equity/sector/VIX `candle_close_time <= t` in `max_source_available_at`), `0` chronological violations, `0` split overlaps, `0` purge boundary violations.
+- **Train-Only Redundancy Audit:** `12` high-correlation pairs (`|r| >= 0.95`) identified strictly on the `train` split (never inspecting `test`).
+- **Colab Ablation Notebook:** `notebooks/nifty_options_ai_directional_ablation.ipynb` (`15m` and `30m` horizons, Top-20 LR baseline, breadth-only, sector-only, directional-price, and combined ablation with `INDEPENDENT_HOLDOUT_PENDING`).
