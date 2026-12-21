@@ -20,3 +20,7 @@
   - `full_99_baseline_control`: `493` signals (`37.01%`, `839` rejected), movement precision `0.4848` (95% CI `[0.3808, 0.5129]`), directional agreement `0.2454`, direction-adjusted spot return `+0.000058` (`options_profitability_claimed=false`).
   - `challenger_148_all_enriched`: `486` signals (`36.49%`, `846` rejected), movement precision `0.4815`, directional agreement `0.2407`, direction-adjusted spot return `+0.000040`.
   - `compact_48_sector_enriched`: `533` signals (`40.02%`, `799` rejected), movement precision `0.4165`, directional agreement `0.2045`, direction-adjusted spot return `+0.000040`.
+
+## Phase 11D.1 — Strategy-Conditioned Meta-Labeling Dataset (`meta_dataset_v1.0.0`)
+- **Complementary Scope:** Strategy-conditioned meta-dataset (`12,559` accepted `BUY_CE`/`BUY_PE` opportunities across all 9 Phase 10.3 strategies) predicting `CORRECT_DIRECTION` / `WRONG_DIRECTION` / `NO_MOVEMENT` over 15m horizon; preserves the 99-feature binary movement model as immutable baseline.
+- **Safety & Limitations:** `RESEARCH_ONLY`, `INDEPENDENT_HOLDOUT_PENDING`; OOF movement scores cover `3,995` (`31.81%`) training-period opportunities; spot direction-adjusted returns do not guarantee options contract profitability.

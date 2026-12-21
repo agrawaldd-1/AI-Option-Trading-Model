@@ -1,0 +1,6 @@
+{
+  "leakage_status": "PASSED",
+  "split_overlap_count": 0,
+  "prohibited_future_cols_in_features": 0,
+  "holdout_status": "INDEPENDENT_HOLDOUT_PENDING"
+}

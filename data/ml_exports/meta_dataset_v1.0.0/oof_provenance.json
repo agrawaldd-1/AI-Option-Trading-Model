@@ -1,0 +1,8 @@
+{
+  "oof_source": "oof_99_baseline_binary.parquet",
+  "oof_total_rows": 22540,
+  "accepted_opportunity_rows": 12559,
+  "oof_matched_opportunity_rows": 3995,
+  "oof_coverage_ratio": 0.3181,
+  "strictly_out_of_fold": true
+}
