@@ -43,7 +43,11 @@ export default function MachineLearning() {
           <div className="flex items-center gap-3">
             <h2 className="text-2xl font-bold tracking-tight">Machine Learning Pipeline</h2>
             <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-300">
-              {status?.model_status === "APPROVED_FOR_RESEARCH" ? "Approved Research Model" : "NOT TRAINED · Colab Pending"}
+              {status?.production_approved
+                ? "Production Approved"
+                : status?.model_status === "RESEARCH_CANDIDATE" || status?.model_status === "APPROVED_FOR_RESEARCH"
+                  ? "RESEARCH CANDIDATE · NOT PRODUCTION APPROVED"
+                  : "NOT TRAINED · Colab Pending"}
             </span>
           </div>
           <p className="text-sm text-slate-400">

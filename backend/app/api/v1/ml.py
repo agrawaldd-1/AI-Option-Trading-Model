@@ -51,17 +51,32 @@ def get_ml_status(db: Session = Depends(get_db)) -> dict[str, Any]:
     cfg = load_ml_config()
     ds_count = len(list(db.execute(select(MLDatasetVersion.id)).all()))
     model_count = len(list(db.execute(select(ModelVersion.id)).all()))
+    research_cand_count = len(
+        list(
+            db.execute(
+                select(ModelVersion.id).where(
+                    ModelVersion.approval_status.in_(("RESEARCH_CANDIDATE", "APPROVED_FOR_RESEARCH"))
+                )
+            ).all()
+        )
+    )
     approved = db.execute(
-        select(ModelVersion).where(ModelVersion.approval_status == "APPROVED_FOR_RESEARCH").limit(1)
+        select(ModelVersion)
+        .where(ModelVersion.approval_status.in_(("APPROVED_FOR_RESEARCH", "RESEARCH_CANDIDATE")))
+        .order_by(ModelVersion.id.desc())
+        .limit(1)
     ).scalar_one_or_none()
     return {
         "ml_pipeline_version": cfg.version,
         "dataset_version": cfg.dataset_version,
         "feature_schema_version": cfg.feature_schema_version,
         "label_schema_version": cfg.label_schema_version,
-        "model_status": "APPROVED_FOR_RESEARCH" if approved else "NOT_TRAINED",
+        "model_status": approved.approval_status if approved else "NOT_TRAINED",
         "datasets_built": ds_count,
         "models_registered": model_count,
+        "research_candidates_count": research_cand_count,
+        "production_approved": False,
+        "holdout_status": "INDEPENDENT_HOLDOUT_PENDING",
         "live_trading_enabled": False,
         "execution_authorized": False,
     }
@@ -254,6 +269,8 @@ def list_ml_models(db: Session = Depends(get_db)) -> dict[str, Any]:
                 "calibration_status": r.calibration_status,
                 "evaluation_status": r.evaluation_status,
                 "approval_status": r.approval_status,
+                "production_approved": False,
+                "holdout_status": (r.hyperparameters_json or {}).get("holdout_status", "INDEPENDENT_HOLDOUT_PENDING"),
             }
             for r in rows
         ],
