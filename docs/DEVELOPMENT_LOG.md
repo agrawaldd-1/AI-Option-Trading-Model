@@ -266,3 +266,22 @@
   - `Derivatives 15m` (`108` features): `49,840` accepted / `39,935` rejected (`train=29,890`, `val=7,484`, `cal=4,964`, `test=7,484`, `52e1a21d361965460c66560b`).
 - Strengthened `notebooks/nifty_options_ai_phase11_colab_training.ipynb` (strict test holdout isolation, bounded hyperparameter search, multi-model walk-forward validation, ECE & acceptance criteria enforcement, Drive checkpoints) and packaged `nifty_ml_colab_bundle.zip`.
 - Verified `pytest -v` (`134 passed` in `48.28s`), `vitest --run` (`9 test files, 10 tests passed`), and `vite build` (`5.12s`).
+
+
+## Phase 11B.10A — Directional Feature Engineering & Dataset Preparation (`dataset_v1.1.0`)
+- Audited PostgreSQL & historical Parquet datasets (`INDEX: 7`, `EQUITY: 57`, `OPTION: 35,468`): confirmed `57` equities with `~89,841–89,842` valid 5M candles and genuine non-zero volume (`vol > 0`), `5` NSE sector indices (`NIFTY_AUTO`, `NIFTY_BANK`, `NIFTY_FMCG`, `NIFTY_IT`, `NIFTY_METAL`) with `89,834` valid 5M candles each, and no effective-dated NIFTY 50 constituent membership table (breadth explicitly labeled `available-stock-universe breadth`).
+- Implemented `+49` non-duplicate causal features across 3 new modules (`backend/app/services/ml/features/breadth.py`, `sector.py`, `directional.py`) and registered them in `feature_registry.py` (`148` spot directional features, `157` derivatives directional features).
+- Updated `configs/ml.yaml` (`version: "1.1.0"`, `feature_schema_version: "1.1.0"`, `dataset_version: "dataset_v1.1.0"`), `configuration.py`, `point_in_time.py`, `datasets/builder.py`, `datasets/quality.py` (added `|r| >= 0.95` redundancy & non-holdout split stability checks), and `scripts/export_ml_dataset.py` while preserving all `dataset_v1.0.0` and `dataset_v1.0.1` exports.
+- Exported `6` immutable `dataset_v1.1.0` Parquet datasets (`SPOT_RESEARCH_BASELINE` 15m/30m, `SPOT_DIRECTIONAL_ENRICHED_RESEARCH` 15m/30m, `DERIVATIVES_DIRECTIONAL_ENRICHED_RESEARCH` 15m/30m) — all `quality_status="PASSED"` and `leakage_status="PASSED"` (`0` violations).
+- Created `docs/ML_DIRECTIONAL_FEATURES_11B10A.md` and `backend/tests/test_phase11_phase11b10a_directional_features.py`.
+- Verified `pytest -v` (`139 passed` in `38.39s`), `vitest --run` (`9 test files, 10 tests passed`), and `vite build` (`5.37s`). No model training executed; `LIVE_TRADING_ENABLED=false`, `execution_authorized=false`, `training_authorized=false`, `model_status="NOT_TRAINED"`, FYERS deferred.
+
+
+## Phase 11B.10A.1 — Directional Feature Correctness Patch & Ablation Bundle (`dataset_v1.1.1`)
+- Enforced explicit regular-session NSE calendar filtering (`is_nse_trading_day` + `09:15–15:25` IST) and deterministic duplicate/conflict resolution (`build_regular_5m_close_matrix`) across equity (`16,701` excluded), sector (`1,465` excluded), and India VIX (`225` excluded) 5M inputs.
+- Fixed `dir_vix_nifty_divergence_5m` to compare genuine timestamp-aligned same-session 5M NIFTY and India VIX returns; enforced consecutive intermediate-candle availability for 15m/30m breadth/sector returns and 3-bar directional body pressure; recorded directional source hashes, timestamps, and availability in `max_source_available_at` and manifests.
+- Restricted redundancy correlation auditing strictly to `splits["train"]` (`compute_train_redundancy_report`) and marked `holdout_status="INDEPENDENT_HOLDOUT_PENDING"`.
+- Preserved `dataset_v1.1.0` and exported `6` `dataset_v1.1.1` Parquet datasets (`SPOT_RESEARCH_BASELINE`, `SPOT_DIRECTIONAL_ENRICHED_RESEARCH`, `DERIVATIVES_DIRECTIONAL_ENRICHED_RESEARCH` for `15m` and `30m`), verifying 100% matched `decision_timestamp`, `movement_label`, and `forward_return` parity across all splits.
+- Created `notebooks/nifty_options_ai_directional_ablation.ipynb` and packaged `nifty_ml_directional_colab_bundle.zip`.
+- Verified `pytest -v` (`141 passed` in `57.64s`), `vitest --run` (`9 test files, 10 tests passed`), and `vite build` (`6.30s`).
+- Verified all 6 `dataset_v1.1.1` exports (`60/60` SHA-256 checksums, `spot_close > 0` & finite, `0` off-grid 5m times, and 100% matched 99-feature baseline parity across `15m` & `30m`). Finalized `notebooks/nifty_options_ai_directional_ablation.ipynb` (pinned UIDs, unweighted LR baseline + separate class-weighted evaluation, 3 expanding purged/embargoed folds, horizon & spot-vs-derivatives matched comparisons, probability matrix validation, Brier/ECE/AP/coverage metrics, `nifty_ml_directional_research_results.zip` export, `INDEPENDENT_HOLDOUT_PENDING`).

@@ -1,7 +1,7 @@
-version: "1.0.1"
-feature_schema_version: "1.0.1"
+version: "1.1.1"
+feature_schema_version: "1.1.1"
 label_schema_version: "1.0.0"
-dataset_version: "dataset_v1.0.1"
+dataset_version: "dataset_v1.1.1"
 underlying: "NIFTY"
 decision_timeframe: "5m"
 random_seed: 42
@@ -50,23 +50,40 @@ feature_groups:
   intraday_setups: true
   derivatives: true
   session_context: true
-  market_breadth: false
+  market_breadth: true
+  sector_participation: true
+  directional_price: true
 
 research_profiles:
   SPOT_RESEARCH_BASELINE:
     enabled: true
     description: "NIFTY 5M/15M/1H/1D spot, technical, structure, pattern, and India VIX baseline"
     require_derivatives: false
+    require_directional_enrichment: false
+    require_live_feed: false
+  SPOT_DIRECTIONAL_ENRICHED_RESEARCH:
+    enabled: true
+    description: "Spot baseline enriched with causal available-stock-universe breadth, sector participation, and directional price features"
+    require_derivatives: false
+    require_directional_enrichment: true
     require_live_feed: false
   DERIVATIVES_ENRICHED_RESEARCH:
     enabled: true
     description: "Spot baseline enriched with lagged EOD Phase 8.1 options context (assumed 18:00 IST availability)"
     require_derivatives: true
+    require_directional_enrichment: false
+    require_live_feed: false
+  DERIVATIVES_DIRECTIONAL_ENRICHED_RESEARCH:
+    enabled: true
+    description: "Spot + directional enrichment + lagged EOD Phase 8.1 options context"
+    require_derivatives: true
+    require_directional_enrichment: true
     require_live_feed: false
   LIVE_ENRICHED_RESEARCH:
     enabled: false
     description: "Reserved for live intraday options chain, bid-ask spreads, live OI, news, and VWAP; unavailable while FYERS is deferred"
     require_derivatives: true
+    require_directional_enrichment: true
     require_live_feed: true
 
 split_policy:

@@ -8,6 +8,7 @@ import pandas as pd
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.market_data.services.trading_calendar import is_nse_trading_day
 from app.models.chart_patterns import ChartPatternLifecycleEvent, DetectedChartPattern
 from app.models.features import MarketFeature
 from app.models.instrument import Instrument
@@ -22,6 +23,9 @@ from app.services.ml.feature_registry import build_feature_registry
 from app.services.ml.features.derivatives import extract_derivatives_features
 from app.services.ml.features.patterns import extract_pattern_features
 from app.services.ml.features.price import extract_price_features
+from app.services.ml.features.breadth import precompute_universe_breadth_matrix
+from app.services.ml.features.directional import extract_directional_price_features
+from app.services.ml.features.sector import precompute_sector_participation_matrix
 from app.services.ml.features.session import extract_session_features
 from app.services.ml.features.setups import extract_setup_features
 from app.services.ml.features.structure import extract_structure_features
@@ -33,6 +37,75 @@ from app.services.ml.labels.forward_returns import compute_forward_return
 from app.services.patterns.geometry import IST, CandleBar
 from app.services.patterns.validation import is_valid_candle_bar
 from app.services.strategies.data_quality_filters import _trading_days_between
+
+
+def build_regular_5m_close_matrix(
+    rows: list[tuple[str, datetime, Any, str | None]],
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """
+    Deterministically filter regular-session 5m candles, reject conflicting duplicates,
+    and pivot closes indexed by candle_close_time (timestamp + 5m).
+    """
+    excluded_non_regular = 0
+    duplicate_resolved = 0
+    source_versions: Counter[str] = Counter()
+    seen: dict[tuple[str, datetime], tuple[float, str]] = {}
+
+    sorted_rows = sorted(rows, key=lambda r: (str(r[0]), r[1], str(r[3] or "")))
+    for sym, ts, close_val, src_ver in sorted_rows:
+        ts_ist = ts.astimezone(IST)
+        if not is_nse_trading_day(ts_ist.date()) or not (time(9, 15) <= ts_ist.time() <= time(15, 25)):
+            excluded_non_regular += 1
+            continue
+        c_float = float(close_val)
+        src_str = str(src_ver or "unknown")
+        key = (str(sym), ts)
+        if key in seen:
+            prev_c, prev_src = seen[key]
+            if abs(prev_c - c_float) > 1e-6:
+                raise ValueError(
+                    f"Conflicting duplicate 5m candle for {sym} at {ts.isoformat()}: "
+                    f"{prev_src}={prev_c} vs {src_str}={c_float}"
+                )
+            duplicate_resolved += 1
+            continue
+        seen[key] = (c_float, src_str)
+        source_versions[src_str] += 1
+
+    if not seen:
+        return pd.DataFrame(), {
+            "source_versions": {},
+            "content_hash": None,
+            "excluded_non_regular_candles": excluded_non_regular,
+            "duplicate_resolved_count": duplicate_resolved,
+            "min_timestamp": None,
+            "max_timestamp": None,
+        }
+
+    h = hashlib.sha256()
+    records = []
+    min_ts: datetime | None = None
+    max_ts: datetime | None = None
+    for (sym, ts), (c_float, src_str) in sorted(seen.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+        close_time = ts + timedelta(minutes=5)
+        records.append((close_time, sym, c_float))
+        h.update(f"{sym}|{ts.isoformat()}|{c_float:.6f}|{src_str};".encode("utf-8"))
+        if min_ts is None or ts < min_ts:
+            min_ts = ts
+        if max_ts is None or ts > max_ts:
+            max_ts = ts
+
+    raw_df = pd.DataFrame(records, columns=["close_time", "symbol", "close"])
+    mat = raw_df.pivot(index="close_time", columns="symbol", values="close").sort_index()
+    mat.index = pd.to_datetime(mat.index, utc=True)
+    return mat, {
+        "source_versions": dict(source_versions),
+        "content_hash": h.hexdigest()[:24],
+        "excluded_non_regular_candles": excluded_non_regular,
+        "duplicate_resolved_count": duplicate_resolved,
+        "min_timestamp": min_ts.isoformat() if min_ts else None,
+        "max_timestamp": max_ts.isoformat() if max_ts else None,
+    }
 
 
 def assemble_point_in_time_dataset(
@@ -52,9 +125,16 @@ def assemble_point_in_time_dataset(
 
     prof = config.research_profiles[research_profile]
     include_deriv = prof.require_derivatives
-    reg = build_feature_registry(include_derivatives=include_deriv, schema_version=config.feature_schema_version)
+    include_dir = prof.require_directional_enrichment
+    reg = build_feature_registry(
+        include_derivatives=include_deriv,
+        include_directional=include_dir,
+        schema_version=config.feature_schema_version,
+    )
     required_cols = [f.feature_name for f in reg if f.required]
     optional_cols = [f.feature_name for f in reg if not f.required]
+    breadth_cols = [f.feature_name for f in reg if f.source_module == "ml.features.breadth"]
+    sector_cols = [f.feature_name for f in reg if f.source_module == "ml.features.sector"]
 
     # 1. Load valid NIFTY 5M bars
     c_rows = list(
@@ -305,6 +385,79 @@ def assemble_point_in_time_dataset(
     rv1h_av, rv1h_vals, _ = _load_rv("1h")
     rv1d_av, rv1d_vals, _ = _load_rv("1d")
 
+    # 5b. Load causal available-stock-universe breadth, sector indices & 5m VIX (only if include_dir)
+    breadth_df = pd.DataFrame()
+    sector_df = pd.DataFrame()
+    vix_ret_5m_s = pd.Series(dtype="float64")
+    eq_meta: dict[str, Any] = {}
+    sec_meta: dict[str, Any] = {}
+    vix_meta: dict[str, Any] = {}
+    eq_count = 0
+    sec_syms: list[str] = []
+    if include_dir and bars:
+        nifty_closes_s = pd.Series(
+            [b.close for b in bars],
+            index=pd.DatetimeIndex([b.candle_close_time for b in bars]),
+            dtype="float64",
+        )
+        eq_rows = list(
+            db.execute(
+                select(Instrument.symbol, MarketCandle.timestamp, MarketCandle.close, MarketCandle.source_version)
+                .join(Instrument, MarketCandle.instrument_id == Instrument.id)
+                .where(
+                    Instrument.instrument_type == "EQUITY",
+                    MarketCandle.timeframe == "5m",
+                    MarketCandle.quality_status == "VALID",
+                )
+            ).all()
+        )
+        stock_closes, eq_meta = build_regular_5m_close_matrix(eq_rows)
+        if not stock_closes.empty:
+            eq_count = len(stock_closes.columns)
+            breadth_df = precompute_universe_breadth_matrix(
+                stock_closes=stock_closes,
+                nifty_closes=nifty_closes_s,
+                total_universe_count=eq_count,
+            )
+
+        target_sec_syms = ["NSE:NIFTY_AUTO", "NSE:NIFTY_BANK", "NSE:NIFTY_FMCG", "NSE:NIFTY_IT", "NSE:NIFTY_METAL"]
+        sec_rows = list(
+            db.execute(
+                select(Instrument.symbol, MarketCandle.timestamp, MarketCandle.close, MarketCandle.source_version)
+                .join(Instrument, MarketCandle.instrument_id == Instrument.id)
+                .where(
+                    Instrument.symbol.in_(target_sec_syms),
+                    MarketCandle.timeframe == "5m",
+                    MarketCandle.quality_status == "VALID",
+                )
+            ).all()
+        )
+        sector_closes, sec_meta = build_regular_5m_close_matrix(sec_rows)
+        if not sector_closes.empty:
+            sec_syms = sorted(sector_closes.columns.tolist())
+            sector_df = precompute_sector_participation_matrix(
+                sector_closes=sector_closes,
+                nifty_closes=nifty_closes_s,
+            )
+
+        vix_rows = list(
+            db.execute(
+                select(Instrument.symbol, MarketCandle.timestamp, MarketCandle.close, MarketCandle.source_version)
+                .join(Instrument, MarketCandle.instrument_id == Instrument.id)
+                .where(
+                    Instrument.symbol == "NSE:INDIAVIX",
+                    MarketCandle.timeframe == "5m",
+                    MarketCandle.quality_status == "VALID",
+                )
+            ).all()
+        )
+        vix_closes_df, vix_meta = build_regular_5m_close_matrix(vix_rows)
+        if not vix_closes_df.empty and "NSE:INDIAVIX" in vix_closes_df.columns:
+            vs = vix_closes_df["NSE:INDIAVIX"].astype("float64")
+            v_idx_s = pd.Series(vs.index, index=vs.index)
+            v_same_1 = (v_idx_s - v_idx_s.shift(1)).dt.total_seconds() == 300
+            vix_ret_5m_s = vs.pct_change(1, fill_method=None).where(v_same_1, float("nan"))
+
     # 6. Load lagged EOD derivatives (only if include_deriv)
     oca_av: list[datetime] = []
     oca_objs: list[dict[str, Any]] = []
@@ -485,8 +638,10 @@ def assemble_point_in_time_dataset(
         st_win = [s for s in st_objs[st_start:st_end] if (s["expired_at"] is None or s["expired_at"] > as_of) and (s["invalidated_at"] is None or s["invalidated_at"] > as_of)]
 
         feat_dict: dict[str, Any] = {}
-        feat_dict.update(extract_price_features(bars, idx, sess_open, sess_high, sess_low, gap_pct))
-        feat_dict.update(extract_technical_features(f_5m, f_15m, f_1h, f_1d, bar.close))
+        price_feats = extract_price_features(bars, idx, sess_open, sess_high, sess_low, gap_pct)
+        tech_feats = extract_technical_features(f_5m, f_15m, f_1h, f_1d, bar.close)
+        feat_dict.update(price_feats)
+        feat_dict.update(tech_feats)
         feat_dict.update(extract_pattern_features(cands_win, cp_win, as_of, bar.close))
         feat_dict.update(
             extract_structure_features(
@@ -501,6 +656,42 @@ def assemble_point_in_time_dataset(
         feat_dict.update(extract_setup_features(st_win))
         feat_dict.update(extract_volatility_features(f_5m, m_ctx, vix_pct_5m, rv_1h, rv_1d, bar.close))
         feat_dict.update(extract_session_features(bar, f_5m))
+        dir_avail_times: list[datetime] = []
+        if include_dir:
+            vix_ret_5m_val: float | None = None
+            if as_of in vix_ret_5m_s.index:
+                vr = vix_ret_5m_s.loc[as_of]
+                if pd.notna(vr):
+                    vix_ret_5m_val = float(vr)
+                    dir_avail_times.append(as_of)
+            feat_dict.update(
+                extract_directional_price_features(
+                    bars=bars,
+                    idx=idx,
+                    f_5m=f_5m,
+                    tech_feats=tech_feats,
+                    price_feats=price_feats,
+                    vix_pct_change_5m=vix_ret_5m_val,
+                )
+            )
+            if as_of in breadth_df.index:
+                dir_avail_times.append(as_of)
+                b_row = breadth_df.loc[as_of]
+                for c in breadth_cols:
+                    v = b_row.get(c) if c in b_row.index else None
+                    feat_dict[c] = float(v) if v is not None and pd.notna(v) else None
+            else:
+                for c in breadth_cols:
+                    feat_dict[c] = None
+            if as_of in sector_df.index:
+                dir_avail_times.append(as_of)
+                s_row = sector_df.loc[as_of]
+                for c in sector_cols:
+                    v = s_row.get(c) if c in s_row.index else None
+                    feat_dict[c] = float(v) if v is not None and pd.notna(v) else None
+            else:
+                for c in sector_cols:
+                    feat_dict[c] = None
         if include_deriv:
             feat_dict.update(extract_derivatives_features(deriv_ctx, as_of, bar.close))
 
@@ -516,6 +707,7 @@ def assemble_point_in_time_dataset(
             f_1h["_available_at"],
             f_1d["_available_at"],
             deriv_ctx["available_at"] if deriv_ctx else as_of,
+            *dir_avail_times,
         )
         mfe, mae, fut_rng = compute_excursions(bars, idx, horizon.bars)
         lbl = classify_movement_label(fwd_ret, horizon.neutral_threshold_pct)
@@ -552,6 +744,18 @@ def assemble_point_in_time_dataset(
         "structure_1d": sds_1d,
         "volatility_5m": mcs_ds,
         "options_eod": oca_ds if include_deriv else None,
+        "directional_enrichment": {
+            "enabled": include_dir,
+            "equity_universe_count": eq_count if include_dir else 0,
+            "equity_provenance": eq_meta if include_dir else None,
+            "sector_indices": sec_syms if include_dir else [],
+            "sector_provenance": sec_meta if include_dir else None,
+            "vix_5m_provenance": vix_meta if include_dir else None,
+            "availability_assumption": "Completed regular-session 5m candles available at candle_close_time <= t",
+            "breadth_definition": "available-stock-universe breadth (not historical NIFTY 50 constituent breadth)" if include_dir else None,
+            "corporate_action_provenance": "Source Upstox Parquet files ingested as-is without independent corporate-action adjustment verification" if include_dir else None,
+            "universe_selection_limitations": "Static 57-stock retrospective equity universe (no effective-dated constituent membership; JIOFIN starts later; survivorship bias acknowledged)" if include_dir else None,
+        },
         "eod_availability_assumption": "18:00 IST assumed (not independently verified historical exchange publication timestamps)",
     }
     h_hash.update(f"config={config.config_hash}:sources={source_identities}".encode("utf-8"))

@@ -1,0 +1,107 @@
+{
+  "quality_status": "PASSED",
+  "row_count": 79764,
+  "duplicate_timestamps": 0,
+  "missing_required_columns": {},
+  "infinite_required_columns": {},
+  "infinite_optional_columns": {},
+  "constant_columns": [
+    "vwap_available_flag"
+  ],
+  "optional_missing_rates": {
+    "ret_3_5m": 0.0149,
+    "ret_6_5m": 0.0597,
+    "ret_12_5m": 0.1492
+  },
+  "class_distribution": {
+    "SIDEWAYS": 58193,
+    "DOWN": 10957,
+    "UP": 10614
+  },
+  "missing_classes": [],
+  "reconciliation_passed": true,
+  "purge_exclusions": 0,
+  "embargo_exclusions": 18,
+  "split_stability": {
+    "reference_split": "train",
+    "comparisons": {
+      "validation": {
+        "shifted_feature_count_ge_0_5_std": 1,
+        "top_shifted_features": [
+          {
+            "feature": "is_expiry_day",
+            "std_mean_shift": 0.5555
+          }
+        ]
+      },
+      "calibration": {
+        "shifted_feature_count_ge_0_5_std": 4,
+        "top_shifted_features": [
+          {
+            "feature": "vix_close",
+            "std_mean_shift": 1.0548
+          },
+          {
+            "feature": "rv_1d",
+            "std_mean_shift": 0.8118
+          },
+          {
+            "feature": "is_expiry_day",
+            "std_mean_shift": 0.615
+          },
+          {
+            "feature": "rv_1h",
+            "std_mean_shift": 0.5955
+          }
+        ]
+      }
+    }
+  },
+  "train_redundancy": {
+    "reference_split": "train",
+    "threshold": 0.95,
+    "high_correlation_pair_count": 8,
+    "high_correlation_pairs": [
+      {
+        "feature_a": "minutes_since_open",
+        "feature_b": "minutes_until_close",
+        "abs_corr": 1.0
+      },
+      {
+        "feature_a": "minutes_since_open",
+        "feature_b": "session_progress",
+        "abs_corr": 1.0
+      },
+      {
+        "feature_a": "minutes_until_close",
+        "feature_b": "session_progress",
+        "abs_corr": 1.0
+      },
+      {
+        "feature_a": "ret_1_5m",
+        "feature_b": "log_ret_1_5m",
+        "abs_corr": 1.0
+      },
+      {
+        "feature_a": "cci_20",
+        "feature_b": "bb_pct_b_5m",
+        "abs_corr": 0.98
+      },
+      {
+        "feature_a": "rsi_14",
+        "feature_b": "kc_position_5m",
+        "abs_corr": 0.9688
+      },
+      {
+        "feature_a": "cp_max_geometry_score",
+        "feature_b": "cp_nearest_invalidation_pct",
+        "abs_corr": 0.9636
+      },
+      {
+        "feature_a": "dist_session_open_pct",
+        "feature_b": "dist_orh_15_pct",
+        "abs_corr": 0.9527
+      }
+    ]
+  }
+}

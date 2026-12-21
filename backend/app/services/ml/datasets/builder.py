@@ -20,7 +20,11 @@ from app.models.ml import (
 from app.services.ml.configuration import MLConfig, load_ml_config
 from app.services.ml.datasets.export import export_ml_splits_to_parquet
 from app.services.ml.datasets.leakage import audit_ml_leakage
-from app.services.ml.datasets.quality import audit_ml_dataset_quality
+from app.services.ml.datasets.quality import (
+    audit_ml_dataset_quality,
+    compute_split_stability_report,
+    compute_train_redundancy_report,
+)
 from app.services.ml.datasets.splitting import split_chronological_by_sessions
 from app.services.ml.feature_registry import build_feature_registry
 from app.services.ml.point_in_time import assemble_point_in_time_dataset
@@ -57,7 +61,11 @@ def build_and_export_ml_dataset(
         raise ValueError(f"Unknown horizon '{horizon_name}'")
 
     # Sync feature registry definitions
-    reg = build_feature_registry(include_derivatives=prof.require_derivatives, schema_version=cfg.feature_schema_version)
+    reg = build_feature_registry(
+        include_derivatives=prof.require_derivatives,
+        include_directional=prof.require_directional_enrichment,
+        schema_version=cfg.feature_schema_version,
+    )
     for spec in reg:
         db.execute(
             pg_insert(MLFeatureDefinition)
@@ -120,11 +128,23 @@ def build_and_export_ml_dataset(
         quality_rep["reconciliation_passed"] = reconciled
         quality_rep["purge_exclusions"] = split_stats.get("purge_exclusions", 0)
         quality_rep["embargo_exclusions"] = split_stats.get("embargo_exclusions", 0)
+        quality_rep["split_stability"] = compute_split_stability_report(splits=splits, feature_cols=all_feat_cols)
+        quality_rep["train_redundancy"] = compute_train_redundancy_report(
+            train_df=splits.get("train", df.iloc[0:0]),
+            feature_cols=all_feat_cols,
+        )
 
         if quality_rep["quality_status"] != "PASSED" or leakage_rep["leakage_status"] != "PASSED" or not reconciled:
             raise RuntimeError(f"ML dataset validation failed: quality={quality_rep}, leakage={leakage_rep}")
 
-        prof_slug = "derivatives" if prof.require_derivatives else "spot"
+        if prof.require_derivatives and prof.require_directional_enrichment:
+            prof_slug = "derivatives_directional"
+        elif prof.require_derivatives:
+            prof_slug = "derivatives"
+        elif prof.require_directional_enrichment:
+            prof_slug = "spot_directional"
+        else:
+            prof_slug = "spot"
         export_dir = Path(cfg.resource_limits.export_root_dir) / cfg.dataset_version / horizon.name / f"{prof_slug}_{meta['content_hash'][:8]}"
         dataset_uid = f"{cfg.dataset_version}_{horizon.name}_{prof_slug}_{meta['content_hash'][:10]}"
 
@@ -140,6 +160,8 @@ def build_and_export_ml_dataset(
         dataset_manifest = {
             "dataset_uid": dataset_uid,
             "dataset_version": cfg.dataset_version,
+            "holdout_status": "INDEPENDENT_HOLDOUT_PENDING",
+            "holdout_note": "Test split (through 2026-11-09) has been previously examined; independent holdout requires untouched chronological data after 2026-11-09.",
             "underlying": cfg.underlying,
             "research_profile": research_profile,
             "horizon_name": horizon.name,

@@ -1,0 +1,17 @@
+{
+  "label_schema_version": "1.0.0",
+  "target_column": "movement_label",
+  "classes": [
+    "UP",
+    "DOWN",
+    "SIDEWAYS"
+  ],
+  "forward_return_column": "forward_return",
+  "neutral_band_method": "FIXED_PCT",
+  "neutral_threshold_pct": 0.001,
+  "auxiliary_targets": [
+    "mfe",
+    "mae",
+    "future_range_pct"
+  ]
+}
