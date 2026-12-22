@@ -60,6 +60,9 @@ export default function MainLayout({ children }) {
               <NavLink to="/risk-management" className={navLinkClass}>
                 Risk Management
               </NavLink>
+              <NavLink to="/backtesting" className={navLinkClass}>
+                Backtesting
+              </NavLink>
             </nav>
           </div>
 

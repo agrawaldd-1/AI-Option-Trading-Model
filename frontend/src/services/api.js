@@ -126,3 +126,23 @@ export async function resetKillSwitch(payload, authToken) {
   });
   return response.data;
 }
+
+export async function fetchBacktestStatus() {
+  const response = await apiClient.get("/backtesting/status");
+  return response.data;
+}
+
+export async function fetchBacktestReadiness() {
+  const response = await apiClient.get("/backtesting/data-readiness");
+  return response.data;
+}
+
+export async function fetchBacktestRuns(limit = 20) {
+  const response = await apiClient.get("/backtesting/runs", { params: { limit } });
+  return response.data;
+}
+
+export async function fetchBacktestPerformance(runId) {
+  const response = await apiClient.get(`/backtesting/runs/${runId}/performance`);
+  return response.data;
+}

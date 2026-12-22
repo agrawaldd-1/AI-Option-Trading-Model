@@ -57,10 +57,18 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_settings(self) -> "Settings":
-        if self.APP_ENV == "production":
+        if self.APP_ENV in ("production", "staging"):
             if self.SECRET_KEY == "dev-only-change-before-production" or len(self.SECRET_KEY) < 32:
                 raise ValueError(
                     "Production requires a strong SECRET_KEY (>= 32 chars) via environment."
+                )
+            if (
+                self.RISK_OPERATOR_API_KEY == "dev-risk-operator-key-change-me"
+                or self.RISK_OPERATOR_API_KEY == self.SECRET_KEY
+                or len(self.RISK_OPERATOR_API_KEY) < 24
+            ):
+                raise ValueError(
+                    "Production/staging requires a strong RISK_OPERATOR_API_KEY (>= 24 chars, distinct from SECRET_KEY)."
                 )
             if self.DEBUG:
                 raise ValueError("DEBUG must be False in production.")

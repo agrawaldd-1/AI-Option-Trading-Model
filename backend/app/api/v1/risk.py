@@ -323,6 +323,11 @@ def evaluate_risk_endpoint(
     _op: str = Depends(require_risk_auth),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    if req.mode == "HISTORICAL_REPLAY":
+        raise HTTPException(
+            status_code=400,
+            detail="HISTORICAL_REPLAY cannot be submitted via /evaluate; use /api/v1/risk/replay.",
+        )
     return evaluate_risk_decision(db, req, persist=(req.mode != "SYNTHETIC_DIAGNOSTIC"))
 
 

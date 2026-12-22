@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from app.api.v1.backtesting import router as backtesting_router
 from app.api.v1.chart_patterns import router as chart_patterns_router
 from app.api.v1.features import router as features_router
 from app.api.v1.health import router as health_router
@@ -33,3 +34,4 @@ api_router.include_router(market_context_router)
 api_router.include_router(strategies_router)
 api_router.include_router(ml_router)
 api_router.include_router(risk_router)
+api_router.include_router(backtesting_router)

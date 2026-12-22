@@ -35,17 +35,26 @@ from app.services.risk.trade_proposal import build_trade_proposal_payload
 
 def _resolve_authoritative_provenance(db: Session, req: RiskEvaluationRequest, cfg: RiskConfig) -> tuple[RiskEvaluationRequest, list[str]]:
     """
-    For AUTHORITATIVE_RESEARCH, override any client-supplied ML/strategy fields with
-    persisted authoritative DB records (MLResearchDecisionLog + StrategyDecisionLedger).
+    For AUTHORITATIVE_RESEARCH, override any client-supplied ML, strategy, spot, and option
+    fields with persisted authoritative DB records (MLResearchDecisionLog, StrategyDecisionLedger,
+    MarketCandle). Rejects caller-fabricated values and enforces inference_timestamp <= as_of_timestamp.
     """
+    from app.models.instrument import Instrument
+    from app.models.market_candle import MarketCandle
+    from app.services.risk.schemas import SpotContextInput
+
     pin = cfg.frozen_ml_pin
     reasons: list[str] = []
+    as_of = req.as_of_timestamp if req.as_of_timestamp.tzinfo else req.as_of_timestamp.replace(tzinfo=timezone.utc)
+
     ml_log = db.execute(
         select(MLResearchDecisionLog)
         .where(
             MLResearchDecisionLog.model_uid == pin.model_uid,
             MLResearchDecisionLog.policy_version == pin.policy_version,
+            MLResearchDecisionLog.horizon_minutes == pin.horizon_minutes,
             MLResearchDecisionLog.decision_timestamp == req.decision_timestamp,
+            MLResearchDecisionLog.inference_timestamp <= as_of,
         )
         .order_by(MLResearchDecisionLog.id.desc())
         .limit(1)
@@ -60,18 +69,42 @@ def _resolve_authoritative_provenance(db: Session, req: RiskEvaluationRequest, c
             StrategyDecisionLedger.strategy_version == "1.0.3",
             StrategyDecisionLedger.dataset_version == "pg_strat_41fa91b6913b",
             StrategyDecisionLedger.decision_timestamp == req.decision_timestamp,
+            StrategyDecisionLedger.available_at <= as_of,
         )
         .limit(1)
     ).scalar_one_or_none()
+
+    inst = db.execute(select(Instrument).where(Instrument.symbol == "NSE:NIFTY50-INDEX").limit(1)).scalar_one_or_none()
+    spot_candle = (
+        db.execute(
+            select(MarketCandle)
+            .where(
+                MarketCandle.instrument_id == inst.id,
+                MarketCandle.timeframe == "5m",
+                MarketCandle.quality_status == "VALID",
+                MarketCandle.timestamp == req.decision_timestamp,
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if inst is not None
+        else None
+    )
 
     if ml_log is None:
         reasons.append("MISSING_AUTHORITATIVE_ML_LOG")
     if led is None:
         reasons.append("MISSING_AUTHORITATIVE_STRATEGY_LEDGER")
+    if spot_candle is None:
+        reasons.append("MISSING_AUTHORITATIVE_SPOT_CANDLE")
+    # Offline DB has no verified server-side intraday option quotes; reject caller-fabricated contract quotes
+    if req.contract is not None:
+        reasons.append("UNVERIFIED_CALLER_OPTION_CONTRACT")
+    else:
+        reasons.append("MISSING_SERVER_OPTION_QUOTE")
     if reasons:
-        return req, reasons
+        return req.model_copy(update={"contract": None}), reasons
 
-    assert ml_log is not None and led is not None
+    assert ml_log is not None and led is not None and spot_candle is not None
     led_avail = led.available_at if led.available_at.tzinfo else led.available_at.replace(tzinfo=timezone.utc)
     ml_avail = ml_log.available_at if (ml_log.available_at and ml_log.available_at.tzinfo) else (
         ml_log.available_at.replace(tzinfo=timezone.utc) if ml_log.available_at else req.available_at
@@ -95,6 +128,8 @@ def _resolve_authoritative_provenance(db: Session, req: RiskEvaluationRequest, c
             "source_episode_key": str(led.source_episode_key or f"{led.strategy_name}_{req.decision_timestamp.isoformat()}"),
             "available_at": max(led_avail, ml_avail),
             "ml_decision": auth_ml,
+            "spot_context": SpotContextInput(spot_price=float(spot_candle.close), data_quality_status="VALID"),
+            "contract": None,
         }
     )
     return updated, []
@@ -182,6 +217,7 @@ def evaluate_risk_decision(
             return {
                 "evaluation_uid": dup.evaluation_uid,
                 "duplicate_episode_reused": True,
+                "reused_audit_only": True,
                 "risk_decision": dup.risk_decision,
                 "rejection_reasons": dup.rejection_reasons_json,
                 "permissible_lots": dup.permissible_lots,

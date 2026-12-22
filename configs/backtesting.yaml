@@ -1,0 +1,44 @@
+version: "1.0.0"
+simulated_research_only: true
+live_trading_enabled: false
+execution_authorized: false
+production_approved: false
+underlying: "NIFTY"
+research_profile: "SPOT_RESEARCH_BASELINE"
+strategy_version: "1.0.3"
+frozen_ml_policy_version: "11d5.1.0"
+frozen_ml_model_uid: "full_99_baseline_control_binary_lr_906a5473"
+frozen_ml_raw_threshold: 0.35357199572141323
+risk_config_version: "1.0.1"
+contract_selection_version: "1.0.1"
+random_seed: 42
+
+capital:
+  label: "SIMULATED_BACKTEST_SETTINGS"
+  initial_simulated_capital: 500000.0
+
+date_range:
+  default_start_date_ist: "2022-01-11"
+  default_end_date_ist: "2026-02-16"
+  holdout_cutoff_date_ist: "2026-11-09"
+
+execution:
+  latency_seconds: 5
+  quote_freshness_max_minutes: 10
+  fill_policy: "NEXT_EXECUTABLE_QUOTE_ASK_BID"
+  missing_data_behavior: "FAIL_CLOSED_NO_FABRICATION"
+  ambiguity_policy: "CONSERVATIVE_STOP_FIRST"
+  allow_partial_fills_only_with_liquidity_evidence: true
+  supported_order_types: ["MARKET_SIMULATED", "LIMIT_SIMULATED"]
+  max_holding_minutes: 60
+  mandatory_square_off_ist: "15:15"
+
+costs_and_slippage:
+  entry_slippage_pct: 0.005
+  exit_slippage_pct: 0.005
+  brokerage_per_order_inr: 20.0
+  stt_sell_pct: 0.001
+  exchange_txn_pct: 0.0003503
+  gst_on_charges_pct: 0.18
+  sebi_turnover_pct: 0.000001
+  stamp_duty_buy_pct: 0.00003

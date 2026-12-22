@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from app.market_data.services.trading_calendar import is_nse_trading_day
 from app.services.risk.configuration import RiskConfig
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -28,8 +29,8 @@ def check_session_and_expiry(
         reasons.append("STALE_MARKET_DATA")
 
     ist_dt = as_of.astimezone(IST)
-    if ist_dt.weekday() >= 5:
-        reasons.append("NON_TRADING_CALENDAR_WEEKEND")
+    if not is_nse_trading_day(ist_dt.date()):
+        reasons.append("NON_TRADING_CALENDAR_DAY")
 
     hm = ist_dt.strftime("%H:%M")
     if hm < sc.entry_start_ist:

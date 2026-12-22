@@ -1,5 +1,6 @@
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import MainLayout from "./layouts/MainLayout";
+import Backtesting from "./pages/Backtesting";
 import ChartPatterns from "./pages/ChartPatterns";
 import Dashboard from "./pages/Dashboard";
 import MachineLearning from "./pages/MachineLearning";
@@ -28,6 +29,7 @@ export default function App() {
           <Route path="/strategies" element={<StrategyEngine />} />
           <Route path="/ml" element={<MachineLearning />} />
           <Route path="/risk-management" element={<RiskManagement />} />
+          <Route path="/backtesting" element={<Backtesting />} />
         </Routes>
       </MainLayout>
     </BrowserRouter>
