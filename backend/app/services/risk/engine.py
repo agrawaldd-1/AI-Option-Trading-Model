@@ -6,13 +6,15 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from app.models.ml import MLResearchDecisionLog
 from app.models.risk import (
-    RiskCapitalSnapshot,
+    RiskCapitalAccount,
     RiskExposureSnapshot,
     RiskLifecycleEvent,
     RiskTradeEvaluation,
     RiskTradeProposal,
 )
+from app.models.strategies import StrategyDecisionLedger
 from app.services.risk.capital_manager import ensure_risk_config_and_account, record_capital_snapshot
 from app.services.risk.configuration import RiskConfig, load_risk_config
 from app.services.risk.contract_risk import validate_contract_risk
@@ -20,7 +22,7 @@ from app.services.risk.cooldown import check_cooldown_status
 from app.services.risk.daily_limits import check_daily_and_weekly_limits
 from app.services.risk.drawdown import check_drawdown_limit
 from app.services.risk.exposure import check_portfolio_exposure
-from app.services.risk.kill_switch import check_kill_switch
+from app.services.risk.kill_switch import check_kill_switch, trigger_kill_switch_halt
 from app.services.risk.position_sizing import compute_position_sizing
 from app.services.risk.pre_trade_filters import validate_pre_trade_inputs
 from app.services.risk.risk_reward import evaluate_net_risk_reward
@@ -29,6 +31,73 @@ from app.services.risk.session_control import check_session_and_expiry
 from app.services.risk.stop_loss import compute_stop_loss
 from app.services.risk.targets import compute_targets
 from app.services.risk.trade_proposal import build_trade_proposal_payload
+
+
+def _resolve_authoritative_provenance(db: Session, req: RiskEvaluationRequest, cfg: RiskConfig) -> tuple[RiskEvaluationRequest, list[str]]:
+    """
+    For AUTHORITATIVE_RESEARCH, override any client-supplied ML/strategy fields with
+    persisted authoritative DB records (MLResearchDecisionLog + StrategyDecisionLedger).
+    """
+    pin = cfg.frozen_ml_pin
+    reasons: list[str] = []
+    ml_log = db.execute(
+        select(MLResearchDecisionLog)
+        .where(
+            MLResearchDecisionLog.model_uid == pin.model_uid,
+            MLResearchDecisionLog.policy_version == pin.policy_version,
+            MLResearchDecisionLog.decision_timestamp == req.decision_timestamp,
+        )
+        .order_by(MLResearchDecisionLog.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+
+    led = db.execute(
+        select(StrategyDecisionLedger)
+        .where(
+            StrategyDecisionLedger.underlying == "NIFTY",
+            StrategyDecisionLedger.timeframe == "5m",
+            StrategyDecisionLedger.research_profile == "SPOT_RESEARCH_BASELINE",
+            StrategyDecisionLedger.strategy_version == "1.0.3",
+            StrategyDecisionLedger.dataset_version == "pg_strat_41fa91b6913b",
+            StrategyDecisionLedger.decision_timestamp == req.decision_timestamp,
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+
+    if ml_log is None:
+        reasons.append("MISSING_AUTHORITATIVE_ML_LOG")
+    if led is None:
+        reasons.append("MISSING_AUTHORITATIVE_STRATEGY_LEDGER")
+    if reasons:
+        return req, reasons
+
+    assert ml_log is not None and led is not None
+    led_avail = led.available_at if led.available_at.tzinfo else led.available_at.replace(tzinfo=timezone.utc)
+    ml_avail = ml_log.available_at if (ml_log.available_at and ml_log.available_at.tzinfo) else (
+        ml_log.available_at.replace(tzinfo=timezone.utc) if ml_log.available_at else req.available_at
+    )
+    auth_ml = {
+        "model_uid": ml_log.model_uid,
+        "policy_version": ml_log.policy_version,
+        "horizon_minutes": ml_log.horizon_minutes,
+        "decision": ml_log.decision,
+        "raw_movement_score": ml_log.raw_movement_score,
+        "threshold_value": ml_log.threshold_value,
+        "authoritative": True,
+        "diagnostic_only": False,
+        "execution_authorized": False,
+        "rejection_reasons": ml_log.rejection_reasons_json,
+    }
+    updated = req.model_copy(
+        update={
+            "strategy_name": str(led.strategy_name),
+            "strategy_direction": str(led.decision),
+            "source_episode_key": str(led.source_episode_key or f"{led.strategy_name}_{req.decision_timestamp.isoformat()}"),
+            "available_at": max(led_avail, ml_avail),
+            "ml_decision": auth_ml,
+        }
+    )
+    return updated, []
 
 
 def evaluate_risk_decision(
@@ -40,22 +109,72 @@ def evaluate_risk_decision(
     cfg_hash_override: str | None = None,
 ) -> dict[str, Any]:
     """
-    Deterministic, fail-closed Phase 12 Risk Management & Capital Protection Engine.
-    Never executes live or paper orders (execution_authorized=False).
+    Deterministic, fail-closed Phase 12.1 Risk Management & Capital Protection Engine.
+    - Enforces state isolation across SYNTHETIC_DIAGNOSTIC, HISTORICAL_REPLAY, and AUTHORITATIVE_RESEARCH.
+    - Checks live kill-switch state before any duplicate-episode reuse.
+    - Never executes live or paper orders (execution_authorized=False).
     """
     cfg, cfg_hash = (cfg_override, cfg_hash_override or "override") if cfg_override else load_risk_config()
-    acct = ensure_risk_config_and_account(db, cfg, cfg_hash, account_uid=req.account_uid)
+    is_replay = req.mode == "HISTORICAL_REPLAY"
+    is_diagnostic = req.mode == "SYNTHETIC_DIAGNOSTIC"
+
+    if is_replay:
+        # Historical replay must not depend on current operational account P&L or kill switch.
+        init_cap = float(cfg.capital.initial_simulated_capital)
+        acct = RiskCapitalAccount(
+            account_uid=req.account_uid,
+            config_version=cfg.version,
+            initial_capital=init_cap,
+            available_cash=init_cap,
+            reserved_capital=0.0,
+            used_capital=0.0,
+            realized_pnl=0.0,
+            unrealized_pnl=0.0,
+            total_equity=init_cap,
+            max_equity=init_cap,
+            current_drawdown_pct=0.0,
+            open_positions_count=0,
+            daily_trades_count=0,
+            daily_realized_pnl=0.0,
+            weekly_realized_pnl=0.0,
+            consecutive_losses=0,
+            research_only=True,
+            execution_authorized=False,
+        )
+    else:
+        acct = ensure_risk_config_and_account(db, cfg, cfg_hash, account_uid=req.account_uid)
+
+    rejection_reasons: list[str] = []
+    details: dict[str, Any] = {"config_version": cfg.version, "mode": req.mode}
+
+    # 1. Kill Switch ALWAYS checked first (even before duplicate-episode reuse)
+    if not is_replay:
+        ks_ok, ks_reasons, ks_state = check_kill_switch(db, req.account_uid)
+        details["kill_switch_state"] = ks_state
+        if not ks_ok:
+            rejection_reasons.extend(ks_reasons)
+    else:
+        details["kill_switch_state"] = "ISOLATED_HISTORICAL_REPLAY"
+
+    # 2. Authoritative provenance override for AUTHORITATIVE_RESEARCH
+    if req.mode == "AUTHORITATIVE_RESEARCH":
+        req, auth_err = _resolve_authoritative_provenance(db, req, cfg)
+        if auth_err:
+            rejection_reasons.extend(auth_err)
 
     ml_uid = str(req.ml_decision.get("model_uid") or cfg.frozen_ml_pin.model_uid)
     ml_pol = str(req.ml_decision.get("policy_version") or cfg.frozen_ml_pin.policy_version)
 
-    if persist:
+    # Duplicate reuse ONLY allowed if kill switch is not halted!
+    if persist and not rejection_reasons:
         dup = db.execute(
             select(RiskTradeEvaluation).where(
                 RiskTradeEvaluation.mode == req.mode,
                 RiskTradeEvaluation.config_version == cfg.version,
+                RiskTradeEvaluation.account_uid == req.account_uid,
                 RiskTradeEvaluation.decision_timestamp == req.decision_timestamp,
                 RiskTradeEvaluation.source_episode_key == req.source_episode_key,
+                RiskTradeEvaluation.ml_model_uid == ml_uid,
                 RiskTradeEvaluation.ml_policy_version == ml_pol,
             )
         ).scalar_one_or_none()
@@ -67,6 +186,7 @@ def evaluate_risk_decision(
                 "rejection_reasons": dup.rejection_reasons_json,
                 "permissible_lots": dup.permissible_lots,
                 "net_risk_reward": dup.net_risk_reward,
+                "proposal": None,
                 "details": dup.details_json,
                 "research_only": True,
                 "execution_authorized": False,
@@ -74,16 +194,7 @@ def evaluate_risk_decision(
                 "live_trading_enabled": False,
             }
 
-    rejection_reasons: list[str] = []
-    details: dict[str, Any] = {"config_version": cfg.version, "mode": req.mode}
-
-    # 1. Kill Switch (highest priority)
-    ks_ok, ks_reasons, ks_state = check_kill_switch(db, req.account_uid)
-    details["kill_switch_state"] = ks_state
-    if not ks_ok:
-        rejection_reasons.extend(ks_reasons)
-
-    # 2. Account limits: Daily/Weekly loss, Max Drawdown, Cooldown
+    # 3. Account limits: Daily/Weekly loss, Max Drawdown, Cooldown + automatic halt on operational accounts
     dl_ok, dl_reasons = check_daily_and_weekly_limits(acct, cfg)
     dd_ok, dd_reasons = check_drawdown_limit(acct, cfg)
     cd_ok, cd_reasons = check_cooldown_status(acct, cfg, req.as_of_timestamp)
@@ -91,7 +202,27 @@ def evaluate_risk_decision(
         if not ok_f:
             rejection_reasons.extend(rs)
 
-    # 3. Session & Expiry safeguards
+    if req.mode == "AUTHORITATIVE_RESEARCH":
+        if "DAILY_LOSS_LIMIT_BREACHED" in dl_reasons and cfg.kill_switch.auto_halt_on_daily_loss:
+            trigger_kill_switch_halt(
+                db,
+                account_uid=req.account_uid,
+                new_state="DAILY_LOSS_HALT",
+                reason="Automatic halt: daily loss limit breached",
+                authorized_by="SYSTEM_AUTO_HALT",
+            )
+            rejection_reasons.append("KILL_SWITCH_DAILY_LOSS_HALT")
+        if "MAX_PORTFOLIO_DRAWDOWN_BREACHED" in dd_reasons and cfg.kill_switch.auto_halt_on_drawdown:
+            trigger_kill_switch_halt(
+                db,
+                account_uid=req.account_uid,
+                new_state="DRAWDOWN_HALT",
+                reason="Automatic halt: max portfolio drawdown breached",
+                authorized_by="SYSTEM_AUTO_HALT",
+            )
+            rejection_reasons.append("KILL_SWITCH_DRAWDOWN_HALT")
+
+    # 4. Session, Calendar & Expiry safeguards
     sess_ok, sess_reasons = check_session_and_expiry(
         decision_timestamp=req.decision_timestamp,
         available_at=req.available_at,
@@ -102,18 +233,20 @@ def evaluate_risk_decision(
     if not sess_ok:
         rejection_reasons.extend(sess_reasons)
 
-    # 4. Pre-trade Strategy & Frozen ML safeguards
+    # 5. Pre-trade Strategy & Frozen ML safeguards
     pre_ok, pre_reasons = validate_pre_trade_inputs(req, cfg)
     if not pre_ok:
         rejection_reasons.extend(pre_reasons)
 
-    # 5. Option Contract Risk & Liquidity
-    c_ok, c_reasons, c_meta = validate_contract_risk(req.contract, req.strategy_direction, cfg)
+    # 6. Option Contract Risk & Liquidity (with quote timestamp freshness)
+    c_ok, c_reasons, c_meta = validate_contract_risk(
+        req.contract, req.strategy_direction, cfg, as_of_timestamp=req.as_of_timestamp
+    )
     details["contract_validation"] = c_meta
     if not c_ok:
         rejection_reasons.extend(c_reasons)
 
-    # 6. Stop-Loss, Targets, Position Sizing, Net R:R, Portfolio Exposure
+    # 7. Stop-Loss, Targets, Position Sizing, Net R:R, Portfolio Exposure
     proposal_payload: dict[str, Any] | None = None
     permissible_lots = 0
     net_rr_val: float | None = None
@@ -178,7 +311,7 @@ def evaluate_risk_decision(
                         acct,
                         cfg,
                         proposed_capital_inr=float(sz_meta["required_capital_inr"]),
-                        proposed_premium_inr=float(sz_meta["max_premium_at_risk_inr"]),
+                        proposed_premium_inr=float(sz_meta["full_premium_stress_exposure_inr"]),
                     )
                     details["exposure"] = exp_meta
                     if not exp_ok:
@@ -194,13 +327,15 @@ def evaluate_risk_decision(
                             sizing=sz_meta,
                             rr_metrics=rr_meta,
                         )
+                        if is_diagnostic:
+                            proposal_payload["status"] = "DIAGNOSTIC_NON_ACTIONABLE"
+                            proposal_payload["actionable"] = False
 
-    # Deduplicate rejection reasons deterministically
     unique_reasons = list(dict.fromkeys(rejection_reasons))
     risk_decision = "RISK_APPROVED" if len(unique_reasons) == 0 and proposal_payload is not None else "RISK_REJECTED"
     eval_uid = f"reval_{uuid.uuid4().hex[:16]}"
 
-    if persist:
+    if persist and not is_diagnostic:
         stmt = (
             pg_insert(RiskTradeEvaluation)
             .values(
@@ -228,72 +363,78 @@ def evaluate_risk_decision(
                 execution_authorized=False,
                 created_at=datetime.now(timezone.utc),
             )
-            .on_conflict_do_nothing(constraint="uq_risk_eval_episode")
+            .on_conflict_do_nothing(constraint="uq_risk_eval_episode_v2")
+            .returning(RiskTradeEvaluation.id)
         )
-        db.execute(stmt)
+        inserted_id = db.execute(stmt).scalar_one_or_none()
         ev_row = db.execute(
             select(RiskTradeEvaluation).where(
                 RiskTradeEvaluation.mode == req.mode,
                 RiskTradeEvaluation.config_version == cfg.version,
+                RiskTradeEvaluation.account_uid == req.account_uid,
                 RiskTradeEvaluation.decision_timestamp == req.decision_timestamp,
                 RiskTradeEvaluation.source_episode_key == req.source_episode_key,
+                RiskTradeEvaluation.ml_model_uid == ml_uid,
                 RiskTradeEvaluation.ml_policy_version == ml_pol,
             )
         ).scalar_one()
-        db.add(
-            RiskLifecycleEvent(
-                evaluation_id=ev_row.id,
-                event_type=risk_decision,
-                payload_json={"reasons": unique_reasons, "permissible_lots": permissible_lots},
-            )
-        )
-        if proposal_payload is not None:
-            p_stmt = (
-                pg_insert(RiskTradeProposal)
-                .values(
-                    proposal_uid=proposal_payload["proposal_uid"],
-                    evaluation_id=ev_row.id,
-                    mode=req.mode,
-                    config_version=cfg.version,
-                    decision_timestamp=req.decision_timestamp,
-                    source_episode_key=req.source_episode_key,
-                    ml_policy_version=ml_pol,
-                    contract_symbol=proposal_payload["contract_symbol"],
-                    option_type=proposal_payload["option_type"],
-                    strike_price=proposal_payload["strike_price"],
-                    expiry_date=req.contract.expiry_date,  # type: ignore[union-attr]
-                    lot_size=proposal_payload["lot_size"],
-                    lots=proposal_payload["lots"],
-                    quantity=proposal_payload["quantity"],
-                    entry_price=proposal_payload["entry_price"],
-                    stop_loss_price=proposal_payload["stop_loss_price"],
-                    target_price=proposal_payload["target_price"],
-                    estimated_charges_inr=proposal_payload["estimated_charges_inr"],
-                    estimated_slippage_inr=proposal_payload["estimated_slippage_inr"],
-                    required_capital_inr=proposal_payload["required_capital_inr"],
-                    net_risk_inr=proposal_payload["net_risk_inr"],
-                    net_reward_inr=proposal_payload["net_reward_inr"],
-                    net_risk_reward=proposal_payload["net_risk_reward"],
-                    max_premium_at_risk_inr=proposal_payload["max_premium_at_risk_inr"],
-                    status="PROPOSED_RESEARCH_ONLY",
-                    execution_authorized=False,
-                    created_at=datetime.now(timezone.utc),
-                )
-                .on_conflict_do_nothing(constraint="uq_risk_prop_episode")
-            )
-            db.execute(p_stmt)
-            record_capital_snapshot(db, acct, req.as_of_timestamp)
+        if inserted_id is not None:
             db.add(
-                RiskExposureSnapshot(
-                    account_uid=req.account_uid,
-                    as_of_timestamp=req.as_of_timestamp,
-                    total_capital_exposure_inr=float(acct.used_capital),
-                    total_premium_exposure_inr=float(acct.used_capital),
-                    exposure_pct=round(float(acct.used_capital) / max(float(acct.total_equity), 1e-9), 4),
-                    open_positions_count=int(acct.open_positions_count),
-                    details_json={"proposal_uid": proposal_payload["proposal_uid"]},
+                RiskLifecycleEvent(
+                    evaluation_id=ev_row.id,
+                    event_type=risk_decision,
+                    payload_json={"reasons": unique_reasons, "permissible_lots": permissible_lots},
                 )
             )
+            if proposal_payload is not None and req.mode == "AUTHORITATIVE_RESEARCH":
+                p_stmt = (
+                    pg_insert(RiskTradeProposal)
+                    .values(
+                        proposal_uid=proposal_payload["proposal_uid"],
+                        evaluation_id=ev_row.id,
+                        mode=req.mode,
+                        config_version=cfg.version,
+                        account_uid=req.account_uid,
+                        decision_timestamp=req.decision_timestamp,
+                        source_episode_key=req.source_episode_key,
+                        ml_model_uid=ml_uid,
+                        ml_policy_version=ml_pol,
+                        contract_symbol=proposal_payload["contract_symbol"],
+                        option_type=proposal_payload["option_type"],
+                        strike_price=proposal_payload["strike_price"],
+                        expiry_date=req.contract.expiry_date,  # type: ignore[union-attr]
+                        lot_size=proposal_payload["lot_size"],
+                        lots=proposal_payload["lots"],
+                        quantity=proposal_payload["quantity"],
+                        entry_price=proposal_payload["entry_price"],
+                        stop_loss_price=proposal_payload["stop_loss_price"],
+                        target_price=proposal_payload["target_price"],
+                        estimated_charges_inr=proposal_payload["estimated_charges_inr"],
+                        estimated_slippage_inr=proposal_payload["estimated_slippage_inr"],
+                        required_capital_inr=proposal_payload["required_capital_inr"],
+                        net_risk_inr=proposal_payload["net_risk_inr"],
+                        net_reward_inr=proposal_payload["net_reward_inr"],
+                        net_risk_reward=proposal_payload["net_risk_reward"],
+                        max_premium_at_risk_inr=proposal_payload["max_premium_at_risk_inr"],
+                        status="PROPOSED_RESEARCH_ONLY",
+                        execution_authorized=False,
+                        created_at=datetime.now(timezone.utc),
+                    )
+                    .on_conflict_do_nothing(constraint="uq_risk_prop_episode_v2")
+                )
+                db.execute(p_stmt)
+                record_capital_snapshot(db, acct, req.as_of_timestamp)
+                db.add(
+                    RiskExposureSnapshot(
+                        account_uid=req.account_uid,
+                        as_of_timestamp=req.as_of_timestamp,
+                        total_capital_exposure_inr=float(acct.used_capital),
+                        total_premium_exposure_inr=float(acct.used_capital),
+                        exposure_pct=round(float(acct.used_capital) / max(float(acct.total_equity), 1e-9), 4),
+                        open_positions_count=int(acct.open_positions_count),
+                        details_json={"proposal_uid": proposal_payload["proposal_uid"]},
+                    )
+                )
         db.commit()
         eval_uid = ev_row.evaluation_uid
 
@@ -304,7 +445,9 @@ def evaluate_risk_decision(
         "rejection_reasons": unique_reasons,
         "permissible_lots": permissible_lots,
         "net_risk_reward": net_rr_val,
-        "proposal": proposal_payload,
+        "proposal": None if is_diagnostic else proposal_payload,
+        "diagnostic_proposal": proposal_payload if is_diagnostic else None,
+        "actionable": bool((not is_diagnostic) and proposal_payload is not None),
         "details": details,
         "research_only": True,
         "execution_authorized": False,

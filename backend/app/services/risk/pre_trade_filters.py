@@ -1,4 +1,4 @@
-from typing import Any
+import math
 
 from app.services.risk.configuration import RiskConfig
 from app.services.risk.schemas import RiskEvaluationRequest
@@ -6,8 +6,8 @@ from app.services.risk.schemas import RiskEvaluationRequest
 
 def validate_pre_trade_inputs(req: RiskEvaluationRequest, cfg: RiskConfig) -> tuple[bool, list[str]]:
     """
-    Validate strategy signal, frozen ML provenance, and data quality.
-    Fails closed on missing, stale, diagnostic-only, or rejected ML outputs.
+    Validate strategy signal, frozen ML provenance, finite scores, and spot data quality.
+    Fails closed on missing, stale, diagnostic-only, non-finite, or rejected ML outputs.
     """
     reasons: list[str] = []
     if req.strategy_direction == "NO_TRADE":
@@ -46,13 +46,22 @@ def validate_pre_trade_inputs(req: RiskEvaluationRequest, cfg: RiskConfig) -> tu
         reasons.append(f"ML_DECISION_NOT_ALLOWED:{ml_dec}")
 
     raw_score = ml.get("raw_movement_score")
-    if raw_score is None or float(raw_score) < pin.raw_threshold:
+    try:
+        raw_f = float(raw_score) if raw_score is not None else float("nan")
+    except (TypeError, ValueError):
+        raw_f = float("nan")
+    if not math.isfinite(raw_f):
+        reasons.append("NON_FINITE_ML_RAW_SCORE")
+    elif raw_f < pin.raw_threshold:
         if "ML_RAW_SCORE_BELOW_THRESHOLD" not in reasons:
             reasons.append("ML_RAW_SCORE_BELOW_THRESHOLD")
 
     if req.spot_context is None:
         reasons.append("MISSING_SPOT_CONTEXT")
-    elif req.spot_context.data_quality_status != "VALID":
-        reasons.append(f"INVALID_SPOT_DATA_QUALITY:{req.spot_context.data_quality_status}")
+    else:
+        if req.spot_context.data_quality_status != "VALID":
+            reasons.append(f"INVALID_SPOT_DATA_QUALITY:{req.spot_context.data_quality_status}")
+        if not math.isfinite(req.spot_context.spot_price) or req.spot_context.spot_price <= 0:
+            reasons.append("INVALID_SPOT_PRICE")
 
     return len(reasons) == 0, reasons

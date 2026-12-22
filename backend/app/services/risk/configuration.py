@@ -1,15 +1,26 @@
 import hashlib
 import json
+from datetime import datetime, time
 from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 DEFAULT_RISK_CONFIG_PATH = Path(__file__).resolve().parents[4] / "configs" / "risk.yaml"
+ALLOWED_STOP_LOSS_METHODS = frozenset(
+    {"FIXED_PCT", "ATR", "MARKET_STRUCTURE", "SWING", "OPTION_PREMIUM", "HYBRID", "TIME_BASED"}
+)
+ALLOWED_TARGET_METHODS = frozenset(
+    {"RISK_MULTIPLE", "ATR_EXPANSION", "SWING", "SUPPORT_RESISTANCE", "LIQUIDITY_ZONE", "OPTION_PREMIUM"}
+)
 
 
-class CapitalConfig(BaseModel):
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class CapitalConfig(_StrictModel):
     label: str
     initial_simulated_capital: float = Field(gt=0)
     risk_per_trade_pct: float = Field(gt=0, le=0.10)
@@ -34,16 +45,16 @@ class CapitalConfig(BaseModel):
         return self
 
 
-class CooldownConfig(BaseModel):
+class CooldownConfig(_StrictModel):
     max_consecutive_losses: int = Field(ge=1, le=20)
     cooldown_minutes: int = Field(ge=1, le=360)
 
 
-class RiskRewardConfig(BaseModel):
+class RiskRewardConfig(_StrictModel):
     min_net_risk_reward: float = Field(ge=1.0, le=10.0)
 
 
-class ContractFiltersConfig(BaseModel):
+class ContractFiltersConfig(_StrictModel):
     min_option_premium: float = Field(gt=0)
     max_option_premium: float = Field(gt=0)
     max_bid_ask_spread_pct: float = Field(gt=0, le=0.25)
@@ -58,7 +69,7 @@ class ContractFiltersConfig(BaseModel):
         return self
 
 
-class SessionAndExpiryConfig(BaseModel):
+class SessionAndExpiryConfig(_StrictModel):
     timezone: str = "Asia/Kolkata"
     entry_start_ist: str
     entry_cutoff_ist: str
@@ -67,20 +78,39 @@ class SessionAndExpiryConfig(BaseModel):
     expiry_day_cutoff_ist: str
     max_data_staleness_minutes: int = Field(ge=1, le=60)
 
+    @field_validator("entry_start_ist", "entry_cutoff_ist", "mandatory_square_off_ist", "expiry_day_cutoff_ist")
+    @classmethod
+    def validate_hhmm(cls, v: str) -> str:
+        datetime.strptime(v, "%H:%M")
+        return v
+
     @model_validator(mode="after")
     def check_times(self) -> "SessionAndExpiryConfig":
-        if not (self.entry_start_ist < self.entry_cutoff_ist < self.mandatory_square_off_ist):
-            raise ValueError("Session times must satisfy entry_start_ist < entry_cutoff_ist < mandatory_square_off_ist")
+        t_start = datetime.strptime(self.entry_start_ist, "%H:%M").time()
+        t_cut = datetime.strptime(self.entry_cutoff_ist, "%H:%M").time()
+        t_sq = datetime.strptime(self.mandatory_square_off_ist, "%H:%M").time()
+        t_exp = datetime.strptime(self.expiry_day_cutoff_ist, "%H:%M").time()
+        if not (time(9, 15) <= t_start < t_cut < t_sq <= time(15, 30)):
+            raise ValueError("Session times must satisfy 09:15 <= entry_start < entry_cutoff < mandatory_square_off <= 15:30")
+        if not (time(9, 15) <= t_exp <= t_sq):
+            raise ValueError("expiry_day_cutoff_ist must be within [09:15, mandatory_square_off_ist]")
         return self
 
 
-class StopLossConfig(BaseModel):
+class StopLossConfig(_StrictModel):
     default_method: str
     fixed_pct: float = Field(gt=0, lt=1.0)
     atr_multiplier: float = Field(gt=0, le=10.0)
     min_premium_stop_pct: float = Field(gt=0, lt=1.0)
     max_premium_stop_pct: float = Field(gt=0, lt=1.0)
     max_holding_minutes: int = Field(ge=5, le=375)
+
+    @field_validator("default_method")
+    @classmethod
+    def check_sl_method(cls, v: str) -> str:
+        if v.upper() not in ALLOWED_STOP_LOSS_METHODS:
+            raise ValueError(f"Unsupported stop_loss.default_method: {v}")
+        return v.upper()
 
     @model_validator(mode="after")
     def check_bounds(self) -> "StopLossConfig":
@@ -89,7 +119,7 @@ class StopLossConfig(BaseModel):
         return self
 
 
-class TargetsConfig(BaseModel):
+class TargetsConfig(_StrictModel):
     default_method: str
     risk_multiple: float = Field(gt=1.0, le=10.0)
     atr_expansion_multiplier: float = Field(gt=0.5, le=10.0)
@@ -97,8 +127,15 @@ class TargetsConfig(BaseModel):
     enable_breakeven_interface: bool = True
     enable_trailing_interface: bool = True
 
+    @field_validator("default_method")
+    @classmethod
+    def check_target_method(cls, v: str) -> str:
+        if v.upper() not in ALLOWED_TARGET_METHODS:
+            raise ValueError(f"Unsupported targets.default_method: {v}")
+        return v.upper()
 
-class TransactionCostsConfig(BaseModel):
+
+class TransactionCostsConfig(_StrictModel):
     schedule_label: str
     brokerage_per_order_inr: float = Field(ge=0)
     stt_sell_pct: float = Field(ge=0, le=0.05)
@@ -108,13 +145,13 @@ class TransactionCostsConfig(BaseModel):
     stamp_duty_buy_pct: float = Field(ge=0, le=0.01)
 
 
-class SlippageConfig(BaseModel):
+class SlippageConfig(_StrictModel):
     entry_slippage_pct: float = Field(ge=0, le=0.10)
     exit_slippage_pct: float = Field(ge=0, le=0.10)
     adverse_gap_buffer_pct: float = Field(ge=0, le=0.20)
 
 
-class KillSwitchConfig(BaseModel):
+class KillSwitchConfig(_StrictModel):
     fail_closed_on_missing_ml: bool = True
     auto_halt_on_daily_loss: bool = True
     auto_halt_on_drawdown: bool = True
@@ -122,7 +159,7 @@ class KillSwitchConfig(BaseModel):
     require_authorized_reset: bool = True
 
 
-class FrozenMLPinConfig(BaseModel):
+class FrozenMLPinConfig(_StrictModel):
     model_uid: str
     policy_version: str
     horizon_minutes: int = Field(ge=15, le=15)
@@ -130,7 +167,7 @@ class FrozenMLPinConfig(BaseModel):
     raw_threshold: float = Field(gt=0, lt=1.0)
 
 
-class RiskConfig(BaseModel):
+class RiskConfig(_StrictModel):
     version: str
     simulated_research_only: bool = True
     live_trading_enabled: bool = False
@@ -154,6 +191,20 @@ class RiskConfig(BaseModel):
             raise ValueError("Phase 12 requires simulated_research_only=true")
         if self.live_trading_enabled or self.execution_authorized or self.production_approved:
             raise ValueError("Live trading, execution, and production approval must remain False in Phase 12")
+        try:
+            from app.services.ml.frozen_policy import load_frozen_research_policy
+
+            pol = load_frozen_research_policy()
+            cand = pol["primary_candidate"]
+            op = pol["operating_point"]
+            if self.frozen_ml_pin.model_uid != cand["model_uid"]:
+                raise ValueError("frozen_ml_pin.model_uid does not match frozen ML policy")
+            if self.frozen_ml_pin.policy_version != pol["policy_version"]:
+                raise ValueError("frozen_ml_pin.policy_version does not match frozen ML policy")
+            if abs(self.frozen_ml_pin.raw_threshold - float(op["threshold_value"])) > 1e-12:
+                raise ValueError("frozen_ml_pin.raw_threshold does not match frozen ML policy")
+        except FileNotFoundError:
+            pass
         return self
 
 

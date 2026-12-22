@@ -31,6 +31,8 @@ class Settings(BaseSettings):
 
     # Safety lock: live trading is disabled in V1
     LIVE_TRADING_ENABLED: bool = False
+    RISK_OPERATOR_API_KEY: str = Field(default="dev-risk-operator-key-change-me", min_length=12)
+    RISK_OPERATOR_ID: str = "VERIFIED_RISK_OPERATOR"
 
     # Market Data Provider Settings (Phase 2)
     MARKET_DATA_PROVIDER: str = "fyers"

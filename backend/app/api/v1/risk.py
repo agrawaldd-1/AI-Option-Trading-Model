@@ -11,16 +11,20 @@ from app.db.session import get_db
 from app.models.risk import (
     RiskExposureSnapshot,
     RiskKillSwitchEvent,
+    RiskKillSwitchState,
     RiskReplayJob,
     RiskTradeEvaluation,
     RiskTradeProposal,
 )
-from app.services.risk.capital_manager import compute_account_risk_budget, ensure_risk_config_and_account
+from app.services.risk.capital_manager import (
+    compute_account_risk_budget,
+    ensure_risk_config_and_account,
+    get_risk_account,
+)
 from app.services.risk.configuration import load_risk_config
 from app.services.risk.engine import evaluate_risk_decision
 from app.services.risk.historical_replay import run_historical_risk_replay
 from app.services.risk.kill_switch import (
-    get_kill_switch_state,
     reset_kill_switch,
     trigger_kill_switch_halt,
 )
@@ -38,41 +42,51 @@ SAFETY_FLAGS = {
 
 
 def require_risk_auth(x_risk_auth_token: str | None = Header(default=None)) -> str:
+    """
+    Authenticate risk operator using dedicated RISK_OPERATOR_API_KEY (never SECRET_KEY).
+    Returns server-verified operator identity.
+    """
     settings = get_settings()
-    if not x_risk_auth_token or not hmac.compare_digest(x_risk_auth_token, settings.SECRET_KEY):
+    if hmac.compare_digest(settings.RISK_OPERATOR_API_KEY, settings.SECRET_KEY):
+        raise HTTPException(status_code=500, detail="RISK_OPERATOR_API_KEY must be distinct from SECRET_KEY.")
+    if not x_risk_auth_token or not hmac.compare_digest(x_risk_auth_token, settings.RISK_OPERATOR_API_KEY):
         raise HTTPException(status_code=401, detail="Valid X-Risk-Auth-Token header required for risk operations.")
-    return "AUTHORIZED_OPERATOR"
+    return settings.RISK_OPERATOR_ID
 
 
 class KillSwitchHaltRequest(BaseModel):
     account_uid: str = "SIM_RESEARCH_DEFAULT"
     state: str = "MANUAL_HALT"
     reason: str
-    authorized_by: str = "OWNER"
 
 
 class KillSwitchResetRequest(BaseModel):
     account_uid: str = "SIM_RESEARCH_DEFAULT"
     reason: str
-    authorized_by: str = "OWNER"
 
 
 class RiskReplayRequest(BaseModel):
-    max_rows: int = 100
-    account_uid: str = "SIM_RESEARCH_DEFAULT"
+    batch_size: int = 500
+    max_rows: int | None = None
+    account_uid: str = "SIM_HISTORICAL_REPLAY"
 
 
 @router.get("/status")
 def get_risk_status(account_uid: str = "SIM_RESEARCH_DEFAULT", db: Session = Depends(get_db)) -> dict[str, Any]:
     cfg, cfg_hash = load_risk_config()
-    acct = ensure_risk_config_and_account(db, cfg, cfg_hash, account_uid=account_uid)
-    ks = get_kill_switch_state(db, account_uid)
+    acct = get_risk_account(db, account_uid)
+    ks = (
+        db.execute(select(RiskKillSwitchState).where(RiskKillSwitchState.account_uid == account_uid)).scalar_one_or_none()
+        if acct is not None
+        else None
+    )
     stats = compute_risk_statistics(db)
     return {
         "config_version": cfg.version,
         "config_hash": cfg_hash,
-        "account_uid": acct.account_uid,
-        "kill_switch_state": ks.state,
+        "account_uid": account_uid,
+        "account_initialized": acct is not None,
+        "kill_switch_state": ks.state if ks else "NOT_INITIALIZED",
         "frozen_ml_pin": cfg.frozen_ml_pin.model_dump(),
         "statistics": stats,
         **SAFETY_FLAGS,
@@ -87,11 +101,20 @@ def get_risk_configuration() -> dict[str, Any]:
 
 @router.get("/capital")
 def get_risk_capital(account_uid: str = "SIM_RESEARCH_DEFAULT", db: Session = Depends(get_db)) -> dict[str, Any]:
-    cfg, cfg_hash = load_risk_config()
-    acct = ensure_risk_config_and_account(db, cfg, cfg_hash, account_uid=account_uid)
+    cfg, _ = load_risk_config()
+    acct = get_risk_account(db, account_uid)
+    if acct is None:
+        return {
+            "account_uid": account_uid,
+            "account_initialized": False,
+            "label": cfg.capital.label,
+            "budget": None,
+            **SAFETY_FLAGS,
+        }
     budget = compute_account_risk_budget(acct, cfg)
     return {
         "account_uid": acct.account_uid,
+        "account_initialized": True,
         "label": cfg.capital.label,
         "initial_capital": acct.initial_capital,
         "realized_pnl": acct.realized_pnl,
@@ -105,8 +128,18 @@ def get_risk_capital(account_uid: str = "SIM_RESEARCH_DEFAULT", db: Session = De
 
 @router.get("/exposure")
 def get_risk_exposure(account_uid: str = "SIM_RESEARCH_DEFAULT", db: Session = Depends(get_db)) -> dict[str, Any]:
-    cfg, cfg_hash = load_risk_config()
-    acct = ensure_risk_config_and_account(db, cfg, cfg_hash, account_uid=account_uid)
+    cfg, _ = load_risk_config()
+    acct = get_risk_account(db, account_uid)
+    if acct is None:
+        return {
+            "account_uid": account_uid,
+            "account_initialized": False,
+            "open_positions_count": 0,
+            "max_open_positions": cfg.capital.max_open_positions,
+            "used_capital": 0.0,
+            "recent_snapshots": [],
+            **SAFETY_FLAGS,
+        }
     snaps = list(
         db.execute(
             select(RiskExposureSnapshot)
@@ -119,6 +152,7 @@ def get_risk_exposure(account_uid: str = "SIM_RESEARCH_DEFAULT", db: Session = D
     )
     return {
         "account_uid": acct.account_uid,
+        "account_initialized": True,
         "open_positions_count": acct.open_positions_count,
         "max_open_positions": cfg.capital.max_open_positions,
         "used_capital": acct.used_capital,
@@ -140,12 +174,22 @@ def get_risk_exposure(account_uid: str = "SIM_RESEARCH_DEFAULT", db: Session = D
 
 @router.get("/limits")
 def get_risk_limits(account_uid: str = "SIM_RESEARCH_DEFAULT", db: Session = Depends(get_db)) -> dict[str, Any]:
-    cfg, cfg_hash = load_risk_config()
-    acct = ensure_risk_config_and_account(db, cfg, cfg_hash, account_uid=account_uid)
+    cfg, _ = load_risk_config()
+    acct = get_risk_account(db, account_uid)
+    if acct is None:
+        return {
+            "account_uid": account_uid,
+            "account_initialized": False,
+            "max_trades_per_session": cfg.capital.max_trades_per_session,
+            "max_consecutive_losses": cfg.cooldown.max_consecutive_losses,
+            "max_portfolio_drawdown_pct": cfg.capital.max_portfolio_drawdown_pct,
+            **SAFETY_FLAGS,
+        }
     equity = max(float(acct.total_equity), 1e-9)
     max_daily_loss_inr = equity * cfg.capital.max_daily_loss_pct
     return {
         "account_uid": acct.account_uid,
+        "account_initialized": True,
         "daily_realized_pnl": acct.daily_realized_pnl,
         "max_daily_loss_inr": round(max_daily_loss_inr, 2),
         "daily_loss_utilization_pct": round(abs(min(acct.daily_realized_pnl, 0.0)) / max(max_daily_loss_inr, 1e-9), 4),
@@ -170,6 +214,8 @@ def list_risk_evaluations(limit: int = Query(default=50, ge=1, le=500), db: Sess
             {
                 "evaluation_uid": r.evaluation_uid,
                 "mode": r.mode,
+                "config_version": r.config_version,
+                "account_uid": r.account_uid,
                 "decision_timestamp": r.decision_timestamp.isoformat(),
                 "strategy_name": r.strategy_name,
                 "strategy_direction": r.strategy_direction,
@@ -195,6 +241,8 @@ def list_risk_proposals(limit: int = Query(default=50, ge=1, le=500), db: Sessio
             {
                 "proposal_uid": r.proposal_uid,
                 "mode": r.mode,
+                "config_version": r.config_version,
+                "account_uid": r.account_uid,
                 "decision_timestamp": r.decision_timestamp.isoformat(),
                 "contract_symbol": r.contract_symbol,
                 "option_type": r.option_type,
@@ -228,9 +276,15 @@ def get_risk_statistics_endpoint(db: Session = Depends(get_db)) -> dict[str, Any
 
 @router.get("/kill-switch")
 def get_kill_switch_endpoint(account_uid: str = "SIM_RESEARCH_DEFAULT", db: Session = Depends(get_db)) -> dict[str, Any]:
-    cfg, cfg_hash = load_risk_config()
-    ensure_risk_config_and_account(db, cfg, cfg_hash, account_uid=account_uid)
-    ks = get_kill_switch_state(db, account_uid)
+    ks = db.execute(select(RiskKillSwitchState).where(RiskKillSwitchState.account_uid == account_uid)).scalar_one_or_none()
+    if ks is None:
+        return {
+            "account_uid": account_uid,
+            "account_initialized": False,
+            "state": "NOT_INITIALIZED",
+            "events": [],
+            **SAFETY_FLAGS,
+        }
     events = list(
         db.execute(
             select(RiskKillSwitchEvent)
@@ -243,6 +297,7 @@ def get_kill_switch_endpoint(account_uid: str = "SIM_RESEARCH_DEFAULT", db: Sess
     )
     return {
         "account_uid": ks.account_uid,
+        "account_initialized": True,
         "state": ks.state,
         "reason": ks.reason,
         "updated_by": ks.updated_by,
@@ -268,7 +323,7 @@ def evaluate_risk_endpoint(
     _op: str = Depends(require_risk_auth),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return evaluate_risk_decision(db, req, persist=True)
+    return evaluate_risk_decision(db, req, persist=(req.mode != "SYNTHETIC_DIAGNOSTIC"))
 
 
 @router.post("/replay")
@@ -277,13 +332,16 @@ def replay_risk_endpoint(
     _op: str = Depends(require_risk_auth),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return {**run_historical_risk_replay(db, max_rows=req.max_rows, account_uid=req.account_uid), **SAFETY_FLAGS}
+    return {
+        **run_historical_risk_replay(db, batch_size=req.batch_size, max_rows=req.max_rows, account_uid=req.account_uid),
+        **SAFETY_FLAGS,
+    }
 
 
 @router.post("/kill-switch/halt")
 def halt_kill_switch_endpoint(
     req: KillSwitchHaltRequest,
-    _op: str = Depends(require_risk_auth),
+    operator_id: str = Depends(require_risk_auth),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     cfg, cfg_hash = load_risk_config()
@@ -293,15 +351,15 @@ def halt_kill_switch_endpoint(
         account_uid=req.account_uid,
         new_state=req.state,
         reason=req.reason,
-        authorized_by=req.authorized_by,
+        authorized_by=operator_id,
     )
-    return {"account_uid": ks.account_uid, "state": ks.state, "reason": ks.reason, **SAFETY_FLAGS}
+    return {"account_uid": ks.account_uid, "state": ks.state, "reason": ks.reason, "updated_by": ks.updated_by, **SAFETY_FLAGS}
 
 
 @router.post("/kill-switch/reset")
 def reset_kill_switch_endpoint(
     req: KillSwitchResetRequest,
-    _op: str = Depends(require_risk_auth),
+    operator_id: str = Depends(require_risk_auth),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     cfg, cfg_hash = load_risk_config()
@@ -310,9 +368,9 @@ def reset_kill_switch_endpoint(
         db,
         account_uid=req.account_uid,
         reason=req.reason,
-        authorized_by=req.authorized_by,
+        authorized_by=operator_id,
     )
-    return {"account_uid": ks.account_uid, "state": ks.state, "reason": ks.reason, **SAFETY_FLAGS}
+    return {"account_uid": ks.account_uid, "state": ks.state, "reason": ks.reason, "updated_by": ks.updated_by, **SAFETY_FLAGS}
 
 
 @router.get("/jobs")

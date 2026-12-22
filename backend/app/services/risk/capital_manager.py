@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+import math
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -13,13 +14,20 @@ from app.models.risk import (
 from app.services.risk.configuration import RiskConfig
 
 
+def get_risk_account(db: Session, account_uid: str = "SIM_RESEARCH_DEFAULT") -> RiskCapitalAccount | None:
+    """Read-only lookup for GET endpoints (never silently creates accounts)."""
+    return db.execute(
+        select(RiskCapitalAccount).where(RiskCapitalAccount.account_uid == account_uid)
+    ).scalar_one_or_none()
+
+
 def ensure_risk_config_and_account(
     db: Session,
     cfg: RiskConfig,
     cfg_hash: str,
     account_uid: str = "SIM_RESEARCH_DEFAULT",
 ) -> RiskCapitalAccount:
-    """Ensure versioned risk config and simulated research account exist transaction-safely."""
+    """Ensure versioned risk config (with immutable hash check) and simulated research account exist."""
     existing_cfg = db.execute(
         select(RiskConfigVersion).where(RiskConfigVersion.version == cfg.version)
     ).scalar_one_or_none()
@@ -35,6 +43,8 @@ def ensure_risk_config_and_account(
             )
         )
         db.flush()
+    elif existing_cfg.config_hash != cfg_hash:
+        raise ValueError(f"RISK_CONFIG_HASH_MUTATION_FORBIDDEN for version {cfg.version}")
 
     acct = db.execute(
         select(RiskCapitalAccount).where(RiskCapitalAccount.account_uid == account_uid)
@@ -77,13 +87,38 @@ def ensure_risk_config_and_account(
 
 
 def compute_account_risk_budget(acct: RiskCapitalAccount, cfg: RiskConfig) -> dict[str, Any]:
-    """Compute available risk budget and capital limits without ever exceeding available_cash."""
+    """
+    Compute available risk budget incorporating unrealized losses, reserved capital,
+    remaining daily loss budget, and remaining weekly loss budget.
+    """
+    numeric_fields = (
+        acct.total_equity,
+        acct.available_cash,
+        acct.used_capital,
+        acct.reserved_capital,
+        acct.unrealized_pnl,
+        acct.daily_realized_pnl,
+        acct.weekly_realized_pnl,
+    )
+    if any(v is None or not math.isfinite(float(v)) for v in numeric_fields):
+        raise ValueError("NON_FINITE_ACCOUNT_STATE")
+
     equity = max(float(acct.total_equity), 0.0)
-    avail_cash = max(float(acct.available_cash), 0.0)
+    avail_cash = max(float(acct.available_cash) - float(acct.reserved_capital), 0.0)
+    unrealized_loss = min(float(acct.unrealized_pnl), 0.0)
+
     per_trade_budget = min(equity * cfg.capital.risk_per_trade_pct, avail_cash)
     max_daily_loss_inr = equity * cfg.capital.max_daily_loss_pct
-    remaining_daily_loss_budget = max(0.0, max_daily_loss_inr + float(acct.daily_realized_pnl))
-    effective_risk_budget = min(per_trade_budget, remaining_daily_loss_budget, avail_cash)
+    max_weekly_loss_inr = equity * cfg.capital.max_weekly_loss_pct
+    remaining_daily_loss_budget = max(0.0, max_daily_loss_inr + float(acct.daily_realized_pnl) + unrealized_loss)
+    remaining_weekly_loss_budget = max(0.0, max_weekly_loss_inr + float(acct.weekly_realized_pnl) + unrealized_loss)
+
+    effective_risk_budget = min(
+        per_trade_budget,
+        remaining_daily_loss_budget,
+        remaining_weekly_loss_budget,
+        avail_cash,
+    )
     max_cap_exp_inr = equity * cfg.capital.max_capital_exposure_pct
     remaining_cap_exp_inr = max(0.0, min(avail_cash, max_cap_exp_inr - float(acct.used_capital) - float(acct.reserved_capital)))
     max_prem_exp_inr = equity * cfg.capital.max_premium_exposure_pct
@@ -93,9 +128,11 @@ def compute_account_risk_budget(acct: RiskCapitalAccount, cfg: RiskConfig) -> di
         "available_cash": round(avail_cash, 2),
         "used_capital": round(float(acct.used_capital), 2),
         "reserved_capital": round(float(acct.reserved_capital), 2),
+        "unrealized_pnl": round(float(acct.unrealized_pnl), 2),
         "per_trade_risk_budget_inr": round(per_trade_budget, 2),
         "effective_risk_budget_inr": round(effective_risk_budget, 2),
         "remaining_daily_loss_budget_inr": round(remaining_daily_loss_budget, 2),
+        "remaining_weekly_loss_budget_inr": round(remaining_weekly_loss_budget, 2),
         "remaining_capital_exposure_inr": round(remaining_cap_exp_inr, 2),
         "remaining_premium_exposure_inr": round(remaining_prem_exp_inr, 2),
     }

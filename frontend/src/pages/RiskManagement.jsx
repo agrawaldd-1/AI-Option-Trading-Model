@@ -95,6 +95,7 @@ export default function RiskManagement() {
           open_interest: 250000,
           lot_size: Number(lotSize) || 75,
           lot_size_verified: true,
+          quote_timestamp: avIso,
           is_eod_only: false,
           data_quality_status: "VALID",
         },

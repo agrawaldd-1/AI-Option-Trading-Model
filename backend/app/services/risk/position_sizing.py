@@ -18,12 +18,25 @@ def compute_position_sizing(
     cfg: RiskConfig,
     include_gap_buffer: bool = False,
 ) -> tuple[bool, list[str], dict[str, Any]]:
-    if lot_size <= 0 or entry_price <= 0 or stop_loss_price <= 0 or stop_loss_price >= entry_price:
+    if (
+        lot_size <= 0
+        or not math.isfinite(entry_price)
+        or not math.isfinite(stop_loss_price)
+        or not math.isfinite(target_price)
+        or entry_price <= 0
+        or stop_loss_price <= 0
+        or stop_loss_price >= entry_price
+    ):
         return False, ["INVALID_POSITION_SIZING_INPUTS"], {"permissible_lots": 0, "quantity": 0}
 
-    budget = compute_account_risk_budget(acct, cfg)
+    try:
+        budget = compute_account_risk_budget(acct, cfg)
+    except ValueError:
+        return False, ["NON_FINITE_ACCOUNT_STATE"], {"permissible_lots": 0, "quantity": 0}
+
     risk_budget_inr = budget["effective_risk_budget_inr"]
     cap_budget_inr = min(budget["available_cash"], budget["remaining_premium_exposure_inr"])
+    effective_entry = entry_price * (1.0 + cfg.slippage.entry_slippage_pct)
 
     stop_distance = entry_price - stop_loss_price
     slip_1_unit = estimate_adverse_slippage(
@@ -40,12 +53,12 @@ def compute_position_sizing(
         return False, ["ZERO_PERMISSIBLE_LOTS"], {"permissible_lots": 0, "quantity": 0}
 
     max_lots_by_risk = int(math.floor(risk_budget_inr / risk_per_lot_est))
-    max_lots_by_cap = int(math.floor(cap_budget_inr / (entry_price * lot_size)))
+    max_lots_by_cap = int(math.floor(cap_budget_inr / (effective_entry * lot_size)))
     lots = min(max_lots_by_risk, max_lots_by_cap)
 
-    # Iteratively refine to include estimated round-trip charges inside risk & capital budgets
     charges_dict: dict[str, Any] = {}
     slip_dict: dict[str, Any] = {}
+    total_risk = 0.0
     while lots > 0:
         qty = lots * lot_size
         charges_dict = estimate_round_trip_transaction_costs(
@@ -64,7 +77,7 @@ def compute_position_sizing(
         total_charges = charges_dict["total_estimated_charges_inr"]
         total_slip = slip_dict["total_estimated_slippage_inr"]
         total_risk = (stop_distance * qty) + total_charges + total_slip
-        req_capital = (entry_price * qty) + total_charges
+        req_capital = (effective_entry * qty) + total_charges
         if total_risk <= risk_budget_inr and req_capital <= cap_budget_inr:
             break
         lots -= 1
@@ -76,6 +89,7 @@ def compute_position_sizing(
             {
                 "risk_budget_available_inr": risk_budget_inr,
                 "estimated_premium_entry": round(entry_price, 2),
+                "effective_entry_with_slippage": round(effective_entry, 4),
                 "estimated_premium_stop_loss": round(stop_loss_price, 2),
                 "stop_distance": round(stop_distance, 2),
                 "risk_per_unit": round(per_unit_risk, 4),
@@ -86,14 +100,15 @@ def compute_position_sizing(
         )
 
     qty = lots * lot_size
-    req_capital = round((entry_price * qty) + charges_dict["total_estimated_charges_inr"], 2)
-    max_premium_at_risk = round(entry_price * qty, 2)
+    req_capital = round((effective_entry * qty) + charges_dict["total_estimated_charges_inr"], 2)
+    full_premium_stress_exposure = round(effective_entry * qty, 2)
     return (
         True,
         [],
         {
             "risk_budget_available_inr": risk_budget_inr,
             "estimated_premium_entry": round(entry_price, 2),
+            "effective_entry_with_slippage": round(effective_entry, 4),
             "estimated_premium_stop_loss": round(stop_loss_price, 2),
             "stop_distance": round(stop_distance, 2),
             "risk_per_unit": round(per_unit_risk, 4),
@@ -101,7 +116,9 @@ def compute_position_sizing(
             "estimated_charges": charges_dict,
             "estimated_slippage": slip_dict,
             "required_capital_inr": req_capital,
-            "max_premium_at_risk_inr": max_premium_at_risk,
+            "stop_loss_risk_inr": round(total_risk, 2),
+            "full_premium_stress_exposure_inr": full_premium_stress_exposure,
+            "max_premium_at_risk_inr": full_premium_stress_exposure,
             "permissible_lots": lots,
             "quantity": qty,
         },

@@ -101,10 +101,12 @@ class RiskTradeEvaluation(Base):
         UniqueConstraint(
             "mode",
             "config_version",
+            "account_uid",
             "decision_timestamp",
             "source_episode_key",
+            "ml_model_uid",
             "ml_policy_version",
-            name="uq_risk_eval_episode",
+            name="uq_risk_eval_episode_v2",
         ),
     )
 
@@ -139,10 +141,13 @@ class RiskTradeProposal(Base):
     __table_args__ = (
         UniqueConstraint(
             "mode",
+            "config_version",
+            "account_uid",
             "decision_timestamp",
             "source_episode_key",
+            "ml_model_uid",
             "ml_policy_version",
-            name="uq_risk_prop_episode",
+            name="uq_risk_prop_episode_v2",
         ),
     )
 
@@ -151,8 +156,10 @@ class RiskTradeProposal(Base):
     evaluation_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("risk_trade_evaluations.id", ondelete="CASCADE"), nullable=False, index=True)
     mode: Mapped[str] = mapped_column(String(32), nullable=False)
     config_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    account_uid: Mapped[str] = mapped_column(String(64), nullable=False, default="SIM_RESEARCH_DEFAULT")
     decision_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     source_episode_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    ml_model_uid: Mapped[str] = mapped_column(String(64), nullable=False, default="full_99_baseline_control_binary_lr_906a5473")
     ml_policy_version: Mapped[str] = mapped_column(String(32), nullable=False)
     contract_symbol: Mapped[str] = mapped_column(String(64), nullable=False)
     option_type: Mapped[str] = mapped_column(String(8), nullable=False)

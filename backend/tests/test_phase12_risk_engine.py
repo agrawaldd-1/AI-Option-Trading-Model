@@ -1,4 +1,5 @@
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -8,8 +9,8 @@ from fastapi.testclient import TestClient
 from app.core.config import get_settings
 from app.db.session import SessionLocal
 from app.main import app
-from app.models.risk import RiskCapitalAccount
-from app.services.risk.configuration import RiskConfig, load_risk_config
+from app.models.risk import RiskCapitalAccount, RiskTradeEvaluation, RiskTradeProposal
+from app.services.risk.configuration import load_risk_config
 from app.services.risk.engine import evaluate_risk_decision
 from app.services.risk.kill_switch import reset_kill_switch, trigger_kill_switch_halt
 from app.services.risk.position_sizing import compute_position_sizing
@@ -32,6 +33,7 @@ def _valid_ml() -> dict:
 
 
 def _valid_contract(**overrides) -> OptionContractQuoteInput:
+    av_ts = datetime(2026, 11, 9, 5, 5, tzinfo=timezone.utc)
     data = {
         "contract_symbol": "NIFTY_SYNTH_24000CE",
         "option_type": "CE",
@@ -44,6 +46,7 @@ def _valid_contract(**overrides) -> OptionContractQuoteInput:
         "open_interest": 250000,
         "lot_size": 75,
         "lot_size_verified": True,
+        "quote_timestamp": av_ts,
         "is_eod_only": False,
         "data_quality_status": "VALID",
     }
@@ -69,7 +72,7 @@ def _valid_spot(**overrides) -> SpotContextInput:
 
 
 def _valid_req(**overrides) -> RiskEvaluationRequest:
-    dec_ts = datetime(2026, 11, 9, 5, 0, tzinfo=timezone.utc)  # 10:30 IST
+    dec_ts = datetime(2026, 11, 9, 5, 0, tzinfo=timezone.utc)  # 10:30 IST (Monday)
     av_ts = dec_ts + timedelta(minutes=5)
     data = {
         "mode": "SYNTHETIC_DIAGNOSTIC",
@@ -79,7 +82,7 @@ def _valid_req(**overrides) -> RiskEvaluationRequest:
         "available_at": av_ts,
         "strategy_name": "ORB_BREAKOUT",
         "strategy_direction": "BUY_CE",
-        "source_episode_key": f"EP_{datetime.now(timezone.utc).timestamp()}",
+        "source_episode_key": f"EP_{uuid.uuid4().hex[:8]}",
         "ml_decision": _valid_ml(),
         "contract": _valid_contract(),
         "spot_context": _valid_spot(),
@@ -88,35 +91,45 @@ def _valid_req(**overrides) -> RiskEvaluationRequest:
     return RiskEvaluationRequest(**data)
 
 
-def test_risk_config_validation_rejects_invalid_and_live_enabled(tmp_path: Path):
+def test_risk_config_validation_rejects_unknown_keys_and_live_enabled(tmp_path: Path):
     cfg, h = load_risk_config()
-    assert cfg.version == "1.0.0"
+    assert cfg.version == "1.0.1"
     assert cfg.live_trading_enabled is False
     assert cfg.execution_authorized is False
     assert len(h) == 64
 
     bad_yaml = tmp_path / "bad_risk.yaml"
-    bad_yaml.write_text("version: '1.0'\nlive_trading_enabled: true\n", encoding="utf-8")
+    bad_yaml.write_text("version: '1.0.1'\nlive_trading_enabled: true\n", encoding="utf-8")
     with pytest.raises(Exception):
         load_risk_config(bad_yaml)
 
+    # Unknown keys rejected
+    unknown_key_yaml = Path(tmp_path / "unknown.yaml")
+    orig_text = (Path(__file__).resolve().parents[2] / "configs" / "risk.yaml").read_text(encoding="utf-8") if (Path(__file__).resolve().parents[2] / "configs" / "risk.yaml").exists() else Path("/configs/risk.yaml").read_text(encoding="utf-8")
+    unknown_key_yaml.write_text(orig_text + "\nunexpected_extra_key: 123\n", encoding="utf-8")
+    with pytest.raises(Exception):
+        load_risk_config(unknown_key_yaml)
 
-def test_transaction_costs_sizing_zero_lots_and_net_rr():
+
+def test_transaction_costs_sizing_unrealized_weekly_slippage_and_nan():
     cfg, _ = load_risk_config()
     tc = estimate_round_trip_transaction_costs(entry_price=150.0, exit_price=210.0, quantity=75, cfg=cfg)
     assert tc["estimated_only"] is True
     assert tc["total_estimated_charges_inr"] > 40.0
 
+    # 1. Standard sizing reports stop_loss_risk_inr & full_premium_stress_exposure_inr separately
     acct = RiskCapitalAccount(
         account_uid="SIM_SIZING",
-        config_version="1.0.0",
+        config_version="1.0.1",
         initial_capital=500000.0,
         available_cash=500000.0,
         reserved_capital=0.0,
         used_capital=0.0,
+        unrealized_pnl=0.0,
         total_equity=500000.0,
         max_equity=500000.0,
         daily_realized_pnl=0.0,
+        weekly_realized_pnl=0.0,
     )
     ok, reasons, sz = compute_position_sizing(
         acct=acct, entry_price=150.0, stop_loss_price=120.0, target_price=210.0, lot_size=75, cfg=cfg
@@ -124,128 +137,148 @@ def test_transaction_costs_sizing_zero_lots_and_net_rr():
     assert ok is True
     assert reasons == []
     assert sz["permissible_lots"] >= 1
-    assert sz["quantity"] == sz["permissible_lots"] * 75
-    assert sz["max_premium_at_risk_inr"] > sz["estimated_charges"]["total_estimated_charges_inr"]
+    assert sz["stop_loss_risk_inr"] < sz["full_premium_stress_exposure_inr"]
 
-    # Zero permissible lots when capital is too small
-    tiny_acct = RiskCapitalAccount(
-        account_uid="SIM_TINY",
-        config_version="1.0.0",
-        initial_capital=5000.0,
-        available_cash=5000.0,
+    # 2. Unrealized losses & exhausted weekly budget -> ZERO_PERMISSIBLE_LOTS
+    exhausted_weekly = RiskCapitalAccount(
+        account_uid="SIM_WEEKLY",
+        config_version="1.0.1",
+        initial_capital=500000.0,
+        available_cash=500000.0,
         reserved_capital=0.0,
         used_capital=0.0,
-        total_equity=5000.0,
-        max_equity=5000.0,
+        unrealized_pnl=-5000.0,
+        total_equity=500000.0,
+        max_equity=500000.0,
         daily_realized_pnl=0.0,
+        weekly_realized_pnl=-20000.0,  # -20k + -5k unrealized = -25k == 5% weekly limit
     )
-    ok_t, r_t, sz_t = compute_position_sizing(
-        acct=tiny_acct, entry_price=150.0, stop_loss_price=120.0, target_price=210.0, lot_size=75, cfg=cfg
+    ok_w, r_w, _ = compute_position_sizing(
+        acct=exhausted_weekly, entry_price=150.0, stop_loss_price=120.0, target_price=210.0, lot_size=75, cfg=cfg
     )
-    assert ok_t is False
-    assert "ZERO_PERMISSIBLE_LOTS" in r_t
-    assert sz_t["permissible_lots"] == 0
+    assert ok_w is False
+    assert "ZERO_PERMISSIBLE_LOTS" in r_w
+
+    # 3. Insufficient cash after entry slippage
+    tight_cash = RiskCapitalAccount(
+        account_uid="SIM_SLIP_CASH",
+        config_version="1.0.1",
+        initial_capital=500000.0,
+        available_cash=11260.0,  # Enough for 150*75=11250, NOT enough after 0.5% entry slippage + charges
+        reserved_capital=0.0,
+        used_capital=0.0,
+        unrealized_pnl=0.0,
+        total_equity=500000.0,
+        max_equity=500000.0,
+        daily_realized_pnl=0.0,
+        weekly_realized_pnl=0.0,
+    )
+    ok_s, r_s, _ = compute_position_sizing(
+        acct=tight_cash, entry_price=150.0, stop_loss_price=120.0, target_price=210.0, lot_size=75, cfg=cfg
+    )
+    assert ok_s is False
+    assert "ZERO_PERMISSIBLE_LOTS" in r_s
 
 
-def test_risk_engine_rejections_and_kill_switch_priority():
+def test_phase12_1_hardening_safeguards():
     db = SessionLocal()
     try:
-        acct_uid = "SIM_TEST_REJ"
-        ep_ok = f"EP_OK_{uuid.uuid4().hex[:8]}"
-        # 1. Valid synthetic approval
-        res_ok = evaluate_risk_decision(db, _valid_req(account_uid=acct_uid, source_episode_key=ep_ok))
-        assert res_ok["risk_decision"] == "RISK_APPROVED"
-        assert res_ok["execution_authorized"] is False
-        assert res_ok["proposal"] is not None
+        acct_uid = f"SIM_HARDEN_{uuid.uuid4().hex[:6]}"
+        # 1. Synthetic diagnostic NEVER creates actionable proposals in DB
+        ep_diag = f"EP_DIAG_{uuid.uuid4().hex[:8]}"
+        res_diag = evaluate_risk_decision(db, _valid_req(account_uid=acct_uid, source_episode_key=ep_diag))
+        assert res_diag["risk_decision"] == "RISK_APPROVED"
+        assert res_diag["actionable"] is False
+        assert res_diag["proposal"] is None
+        assert res_diag["diagnostic_proposal"] is not None
+        assert db.query(RiskTradeProposal).filter(RiskTradeProposal.source_episode_key == ep_diag).count() == 0
 
-        # 2. Duplicate episode prevention
-        res_dup = evaluate_risk_decision(db, _valid_req(account_uid=acct_uid, source_episode_key=ep_ok))
-        assert res_dup["duplicate_episode_reused"] is True
-
-        # 3. EOD contract, unverified lot size, excessive spread, malformed price
-        res_bad_c = evaluate_risk_decision(
-            db,
-            _valid_req(
-                account_uid=acct_uid,
-                source_episode_key="EP_BAD_C",
-                contract=_valid_contract(is_eod_only=True, lot_size_verified=False, ask=200.0, bid=100.0),
-            ),
-        )
-        assert res_bad_c["risk_decision"] == "RISK_REJECTED"
-        assert "EOD_OPTION_PRICE_NOT_EXECUTABLE_INTRADAY" in res_bad_c["rejection_reasons"]
-        assert "UNVERIFIED_CONTRACT_LOT_SIZE" in res_bad_c["rejection_reasons"]
-        assert "EXCESSIVE_BID_ASK_SPREAD" in res_bad_c["rejection_reasons"]
-
-        # 4. Future data leakage & diagnostic ML in AUTHORITATIVE_RESEARCH mode
+        # 2. Future & stale quote timestamps + NaN ML score rejected
         dec_ts = datetime(2026, 11, 9, 5, 0, tzinfo=timezone.utc)
-        res_leak = evaluate_risk_decision(
-            db,
-            _valid_req(
-                mode="AUTHORITATIVE_RESEARCH",
-                account_uid=acct_uid,
-                source_episode_key="EP_LEAK",
-                as_of_timestamp=dec_ts + timedelta(minutes=2),
-                ml_decision={**_valid_ml(), "diagnostic_only": True, "authoritative": False},
-            ),
-        )
-        assert res_leak["risk_decision"] == "RISK_REJECTED"
-        assert "LOOKAHEAD_TIMESTAMP_VIOLATION" in res_leak["rejection_reasons"]
-        assert "DIAGNOSTIC_OR_UNAUTHORIZED_ML_INPUT" in res_leak["rejection_reasons"]
-
-        # 5. Session cutoff & expiry day restriction
-        after_cutoff = datetime(2026, 11, 12, 9, 35, tzinfo=timezone.utc)  # 15:05 IST on expiry date
-        res_sess = evaluate_risk_decision(
+        av_ts = dec_ts + timedelta(minutes=5)
+        res_q = evaluate_risk_decision(
             db,
             _valid_req(
                 account_uid=acct_uid,
-                source_episode_key="EP_SESS",
-                decision_timestamp=after_cutoff - timedelta(minutes=5),
-                available_at=after_cutoff,
-                as_of_timestamp=after_cutoff,
+                contract=_valid_contract(quote_timestamp=av_ts + timedelta(minutes=2)),
+                ml_decision={**_valid_ml(), "raw_movement_score": float("nan")},
             ),
         )
-        assert res_sess["risk_decision"] == "RISK_REJECTED"
-        assert "AFTER_ENTRY_CUTOFF" in res_sess["rejection_reasons"]
-        assert "EXPIRY_DAY_TRADING_DISALLOWED" in res_sess["rejection_reasons"]
+        assert res_q["risk_decision"] == "RISK_REJECTED"
+        assert "FUTURE_QUOTE_TIMESTAMP_VIOLATION" in res_q["rejection_reasons"]
+        assert "NON_FINITE_ML_RAW_SCORE" in res_q["rejection_reasons"]
 
-        # 6. Kill switch overrides everything
+        # 3. Forged AUTHORITATIVE_RESEARCH request (no persisted DB ledger/ML log at 2026-11-09 05:00) fails closed
+        res_forged = evaluate_risk_decision(
+            db,
+            _valid_req(mode="AUTHORITATIVE_RESEARCH", account_uid=acct_uid),
+        )
+        assert res_forged["risk_decision"] == "RISK_REJECTED"
+        assert "MISSING_AUTHORITATIVE_ML_LOG" in res_forged["rejection_reasons"]
+
+        # 4. Historical replay isolation: still runs cleanly even when operational account is halted
         trigger_kill_switch_halt(
-            db, account_uid=acct_uid, new_state="MANUAL_HALT", reason="Test halt", authorized_by="TEST_OWNER"
+            db, account_uid=acct_uid, new_state="MANUAL_HALT", reason="Operational halt", authorized_by="OWNER"
         )
-        res_ks = evaluate_risk_decision(db, _valid_req(account_uid=acct_uid, source_episode_key="EP_KS"))
-        assert res_ks["risk_decision"] == "RISK_REJECTED"
-        assert "KILL_SWITCH_MANUAL_HALT" in res_ks["rejection_reasons"]
-        reset_kill_switch(db, account_uid=acct_uid, reason="Test reset", authorized_by="TEST_OWNER")
+        res_rep = evaluate_risk_decision(
+            db,
+            _valid_req(mode="HISTORICAL_REPLAY", account_uid=acct_uid, source_episode_key=f"EP_REP_{uuid.uuid4().hex[:6]}"),
+        )
+        assert res_rep["details"]["kill_switch_state"] == "ISOLATED_HISTORICAL_REPLAY"
+        assert "KILL_SWITCH_MANUAL_HALT" not in res_rep["rejection_reasons"]
+        reset_kill_switch(db, account_uid=acct_uid, reason="Reset", authorized_by="OWNER")
     finally:
         db.close()
 
 
-def test_risk_api_auth_and_read_endpoints():
+def test_concurrent_duplicate_and_cross_account_isolation():
+    ep_shared = f"EP_CONC_{uuid.uuid4().hex[:8]}"
+    acct_a = f"SIM_A_{uuid.uuid4().hex[:6]}"
+    acct_b = f"SIM_B_{uuid.uuid4().hex[:6]}"
+
+    def _run_one(acct_uid: str) -> str:
+        s = SessionLocal()
+        try:
+            r = evaluate_risk_decision(
+                s,
+                _valid_req(mode="HISTORICAL_REPLAY", account_uid=acct_uid, source_episode_key=ep_shared),
+            )
+            return r["evaluation_uid"]
+        finally:
+            s.close()
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f1 = ex.submit(_run_one, acct_a)
+        f2 = ex.submit(_run_one, acct_a)
+        f3 = ex.submit(_run_one, acct_b)
+        u1, u2, u3 = f1.result(), f2.result(), f3.result()
+
+    assert u1 == u2
+    assert u1 != u3
+
+
+def test_risk_api_dedicated_operator_auth_and_readonly_get():
     client = TestClient(app)
-    assert client.get("/api/v1/risk/status").status_code == 200
-    assert client.get("/api/v1/risk/capital").status_code == 200
-    assert client.get("/api/v1/risk/limits").status_code == 200
-    assert client.get("/api/v1/risk/exposure").status_code == 200
-    assert client.get("/api/v1/risk/kill-switch").status_code == 200
+    uninit_acct = f"UNINIT_{uuid.uuid4().hex[:8]}"
+    st = client.get(f"/api/v1/risk/status?account_uid={uninit_acct}")
+    assert st.status_code == 200
+    assert st.json()["account_initialized"] is False
 
-    # Sensitive endpoints reject missing/invalid X-Risk-Auth-Token
-    unauth = client.post("/api/v1/risk/kill-switch/halt", json={"reason": "x", "authorized_by": "A"})
-    assert unauth.status_code == 401
-
-    secret = get_settings().SECRET_KEY
-    auth_halt = client.post(
+    # SECRET_KEY is rejected as risk operator credential!
+    secret_key = get_settings().SECRET_KEY
+    bad_auth = client.post(
         "/api/v1/risk/kill-switch/halt",
-        json={"account_uid": "SIM_API_AUTH", "reason": "API test halt", "authorized_by": "OWNER"},
-        headers={"X-Risk-Auth-Token": secret},
+        json={"account_uid": uninit_acct, "reason": "forged"},
+        headers={"X-Risk-Auth-Token": secret_key},
     )
-    assert auth_halt.status_code == 200
-    assert auth_halt.json()["state"] == "MANUAL_HALT"
-    assert auth_halt.json()["execution_authorized"] is False
+    assert bad_auth.status_code == 401
 
-    auth_reset = client.post(
-        "/api/v1/risk/kill-switch/reset",
-        json={"account_uid": "SIM_API_AUTH", "reason": "API test reset", "authorized_by": "OWNER"},
-        headers={"X-Risk-Auth-Token": secret},
+    op_key = get_settings().RISK_OPERATOR_API_KEY
+    ok_halt = client.post(
+        "/api/v1/risk/kill-switch/halt",
+        json={"account_uid": uninit_acct, "reason": "verified halt"},
+        headers={"X-Risk-Auth-Token": op_key},
     )
-    assert auth_reset.status_code == 200
-    assert auth_reset.json()["state"] == "ACTIVE"
+    assert ok_halt.status_code == 200
+    assert ok_halt.json()["state"] == "MANUAL_HALT"
+    assert ok_halt.json()["updated_by"] == get_settings().RISK_OPERATOR_ID

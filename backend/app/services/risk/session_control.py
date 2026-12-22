@@ -20,12 +20,17 @@ def check_session_and_expiry(
     av = available_at if available_at.tzinfo else available_at.replace(tzinfo=timezone.utc)
     as_of = as_of_timestamp if as_of_timestamp.tzinfo else as_of_timestamp.replace(tzinfo=timezone.utc)
 
+    if av < (dec + timedelta(minutes=5)):
+        reasons.append("INCOMPLETE_5M_CANDLE")
     if av > as_of or dec > as_of:
         reasons.append("LOOKAHEAD_TIMESTAMP_VIOLATION")
     if (as_of - av) > timedelta(minutes=sc.max_data_staleness_minutes):
         reasons.append("STALE_MARKET_DATA")
 
     ist_dt = as_of.astimezone(IST)
+    if ist_dt.weekday() >= 5:
+        reasons.append("NON_TRADING_CALENDAR_WEEKEND")
+
     hm = ist_dt.strftime("%H:%M")
     if hm < sc.entry_start_ist:
         reasons.append("BEFORE_SESSION_ENTRY_WINDOW")
