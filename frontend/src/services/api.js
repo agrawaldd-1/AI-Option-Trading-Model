@@ -65,3 +65,64 @@ export async function fetchQuarantine(limit = 20) {
   });
   return response.data;
 }
+
+export async function fetchRiskStatus() {
+  const response = await apiClient.get("/risk/status");
+  return response.data;
+}
+
+export async function fetchRiskCapital() {
+  const response = await apiClient.get("/risk/capital");
+  return response.data;
+}
+
+export async function fetchRiskLimits() {
+  const response = await apiClient.get("/risk/limits");
+  return response.data;
+}
+
+export async function fetchRiskExposure() {
+  const response = await apiClient.get("/risk/exposure");
+  return response.data;
+}
+
+export async function fetchRiskKillSwitch() {
+  const response = await apiClient.get("/risk/kill-switch");
+  return response.data;
+}
+
+export async function fetchRiskEvaluations(limit = 20) {
+  const response = await apiClient.get("/risk/evaluations", { params: { limit } });
+  return response.data;
+}
+
+export async function fetchRiskProposals(limit = 20) {
+  const response = await apiClient.get("/risk/proposals", { params: { limit } });
+  return response.data;
+}
+
+export async function fetchRiskStatistics() {
+  const response = await apiClient.get("/risk/statistics");
+  return response.data;
+}
+
+export async function evaluateSyntheticRisk(payload, authToken) {
+  const response = await apiClient.post("/risk/evaluate", payload, {
+    headers: authToken ? { "X-Risk-Auth-Token": authToken } : {},
+  });
+  return response.data;
+}
+
+export async function haltKillSwitch(payload, authToken) {
+  const response = await apiClient.post("/risk/kill-switch/halt", payload, {
+    headers: authToken ? { "X-Risk-Auth-Token": authToken } : {},
+  });
+  return response.data;
+}
+
+export async function resetKillSwitch(payload, authToken) {
+  const response = await apiClient.post("/risk/kill-switch/reset", payload, {
+    headers: authToken ? { "X-Risk-Auth-Token": authToken } : {},
+  });
+  return response.data;
+}

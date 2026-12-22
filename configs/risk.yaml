@@ -1,0 +1,85 @@
+version: "1.0.0"
+simulated_research_only: true
+live_trading_enabled: false
+execution_authorized: false
+production_approved: false
+
+capital:
+  label: "SIMULATED_RESEARCH_SETTINGS"
+  initial_simulated_capital: 500000.0
+  risk_per_trade_pct: 0.01
+  max_daily_loss_pct: 0.02
+  max_weekly_loss_pct: 0.05
+  max_portfolio_drawdown_pct: 0.10
+  max_capital_exposure_pct: 0.40
+  max_premium_exposure_pct: 0.25
+  max_open_positions: 2
+  max_trades_per_session: 4
+
+cooldown:
+  max_consecutive_losses: 3
+  cooldown_minutes: 30
+
+risk_reward:
+  min_net_risk_reward: 1.5
+
+contract_filters:
+  min_option_premium: 20.0
+  max_option_premium: 600.0
+  max_bid_ask_spread_pct: 0.025
+  min_contract_volume: 1000
+  min_contract_oi: 10000
+  require_verified_lot_size: true
+
+session_and_expiry:
+  timezone: "Asia/Kolkata"
+  entry_start_ist: "09:25"
+  entry_cutoff_ist: "14:45"
+  mandatory_square_off_ist: "15:15"
+  allow_expiry_day_trades: false
+  expiry_day_cutoff_ist: "13:30"
+  max_data_staleness_minutes: 10
+
+stop_loss:
+  default_method: "HYBRID"
+  fixed_pct: 0.20
+  atr_multiplier: 1.5
+  min_premium_stop_pct: 0.10
+  max_premium_stop_pct: 0.35
+  max_holding_minutes: 60
+
+targets:
+  default_method: "RISK_MULTIPLE"
+  risk_multiple: 2.0
+  atr_expansion_multiplier: 2.5
+  partial_booking_ratio: 0.50
+  enable_breakeven_interface: true
+  enable_trailing_interface: true
+
+transaction_costs:
+  schedule_label: "ESTIMATED_RESEARCH_SCHEDULE_V1"
+  brokerage_per_order_inr: 20.0
+  stt_sell_pct: 0.001
+  exchange_txn_pct: 0.0003503
+  gst_on_charges_pct: 0.18
+  sebi_turnover_pct: 0.000001
+  stamp_duty_buy_pct: 0.00003
+
+slippage:
+  entry_slippage_pct: 0.005
+  exit_slippage_pct: 0.005
+  adverse_gap_buffer_pct: 0.005
+
+kill_switch:
+  fail_closed_on_missing_ml: true
+  auto_halt_on_daily_loss: true
+  auto_halt_on_drawdown: true
+  auto_halt_on_data_quality: true
+  require_authorized_reset: true
+
+frozen_ml_pin:
+  model_uid: "full_99_baseline_control_binary_lr_906a5473"
+  policy_version: "11d5.1.0"
+  horizon_minutes: 15
+  n_features: 99
+  raw_threshold: 0.35357199572141323

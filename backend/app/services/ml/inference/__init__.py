@@ -567,7 +567,8 @@ def run_authoritative_frozen_decision(
     inst = db.execute(select(Instrument).where(Instrument.symbol == "NSE:NIFTY50-INDEX").limit(1)).scalar_one_or_none()
     candle_ts: datetime | None = None
     if inst is not None:
-        cutoff_candle_start = eval_time - timedelta(minutes=5) if mode == "HISTORICAL_REPLAY" else eval_time
+        # Both LATEST and HISTORICAL_REPLAY must select only completed candles (available_at <= eval_time).
+        cutoff_candle_start = eval_time - timedelta(minutes=5)
         candle_ts = db.execute(
             select(MarketCandle.timestamp)
             .where(
@@ -585,6 +586,7 @@ def run_authoritative_frozen_decision(
     feat_vec: dict[str, Any] | None = None
     strat_dir = "NO_TRADE"
     strat_name: str | None = None
+    extra_rejections: list[str] = []
     prov: dict[str, Any] = {
         "source": "POINT_IN_TIME_DB",
         "dataset_uid": cand.get("dataset_uid"),
@@ -611,9 +613,12 @@ def run_authoritative_frozen_decision(
             feat_vec = {c: (None if pd.isna(row[c]) else float(row[c])) for c in df.columns if c not in meta_cols}
             dec_ts = row["decision_timestamp"].to_pydatetime()
             av_ts = row["available_at"].to_pydatetime()
-            prov["max_source_available_at"] = (
-                row["max_source_available_at"].isoformat() if pd.notna(row.get("max_source_available_at")) else None
-            )
+            max_src = row.get("max_source_available_at")
+            prov["max_source_available_at"] = max_src.isoformat() if pd.notna(max_src) else None
+            if pd.notna(max_src):
+                max_src_dt = pd.Timestamp(max_src).to_pydatetime()
+                if max_src_dt > av_ts or max_src_dt > eval_time:
+                    extra_rejections.append("MAX_SOURCE_AVAILABILITY_VIOLATION")
         else:
             dec_ts = candle_ts
             av_ts = candle_ts + timedelta(minutes=5)
@@ -621,7 +626,7 @@ def run_authoritative_frozen_decision(
         led = db.execute(
             select(StrategyDecisionLedger)
             .where(
-                StrategyDecisionLedger.underlying == "NSE:NIFTY50-INDEX",
+                StrategyDecisionLedger.underlying == "NIFTY",
                 StrategyDecisionLedger.timeframe == "5m",
                 StrategyDecisionLedger.research_profile == cand.get("research_profile", "SPOT_RESEARCH_BASELINE"),
                 StrategyDecisionLedger.strategy_version == cand.get("strategy_version", "1.0.3"),
@@ -630,11 +635,20 @@ def run_authoritative_frozen_decision(
             )
             .limit(1)
         ).scalar_one_or_none()
-        if led is not None:
-            strat_dir = str(led.decision)
-            strat_name = str(led.strategy_name)
-            prov["ledger_matched"] = True
-            prov["source_episode_key"] = led.source_episode_key
+        if led is None:
+            extra_rejections.append("MISSING_AUTHORITATIVE_STRATEGY_LEDGER")
+        else:
+            led_avail = led.available_at if led.available_at.tzinfo else led.available_at.replace(tzinfo=_tz.utc)
+            if led_avail > eval_time:
+                extra_rejections.append("STRATEGY_LEDGER_FUTURE_AVAILABLE")
+            elif led.decision not in ("BUY_CE", "BUY_PE", "NO_TRADE") or not led.strategy_name:
+                extra_rejections.append("INVALID_STRATEGY_LEDGER_PROVENANCE")
+            else:
+                strat_dir = str(led.decision)
+                strat_name = str(led.strategy_name)
+                prov["ledger_matched"] = True
+                prov["ledger_available_at"] = led_avail.isoformat()
+                prov["source_episode_key"] = led.source_episode_key
 
     res = evaluate_frozen_research_decision(
         decision_timestamp=dec_ts,
@@ -649,18 +663,20 @@ def run_authoritative_frozen_decision(
         strategy_name=strat_name,
         feature_provenance=prov,
     )
+    if extra_rejections:
+        res["decision"] = "REJECTED"
+        res["raw_movement_score"] = None
+        res["calibrated_movement_probability"] = None
+        for er in extra_rejections:
+            if er not in res["rejection_reasons"]:
+                res["rejection_reasons"].append(er)
 
     if persist_audit:
-        existing = db.execute(
-            select(MLResearchDecisionLog).where(
-                MLResearchDecisionLog.mode == mode,
-                MLResearchDecisionLog.model_uid == cand["model_uid"],
-                MLResearchDecisionLog.policy_version == policy["policy_version"],
-                MLResearchDecisionLog.as_of_timestamp == eval_time,
-            )
-        ).scalar_one_or_none()
-        if existing is None:
-            existing = MLResearchDecisionLog(
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+        stmt = (
+            pg_insert(MLResearchDecisionLog)
+            .values(
                 mode=mode,
                 as_of_timestamp=eval_time,
                 inference_timestamp=eval_time,
@@ -679,10 +695,20 @@ def run_authoritative_frozen_decision(
                 rejection_reasons_json=res["rejection_reasons"],
                 feature_provenance_json=prov,
                 execution_authorized=False,
+                created_at=datetime.now(_tz.utc),
             )
-            db.add(existing)
-            db.commit()
-            db.refresh(existing)
+            .on_conflict_do_nothing(constraint="uq_ml_res_dec_audit")
+        )
+        db.execute(stmt)
+        db.commit()
+        existing = db.execute(
+            select(MLResearchDecisionLog).where(
+                MLResearchDecisionLog.mode == mode,
+                MLResearchDecisionLog.model_uid == cand["model_uid"],
+                MLResearchDecisionLog.policy_version == policy["policy_version"],
+                MLResearchDecisionLog.as_of_timestamp == eval_time,
+            )
+        ).scalar_one()
         res["audit_logged"] = True
         res["audit_log_id"] = int(existing.id)
     else:

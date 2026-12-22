@@ -8,6 +8,7 @@ import MarketIntelligence from "./pages/MarketIntelligence";
 import MarketStructure from "./pages/MarketStructure";
 import OptionsChain from "./pages/OptionsChain";
 import PatternAnalysis from "./pages/PatternAnalysis";
+import RiskManagement from "./pages/RiskManagement";
 import StrategyEngine from "./pages/StrategyEngine";
 import TechnicalAnalysis from "./pages/TechnicalAnalysis";
 
@@ -26,6 +27,7 @@ export default function App() {
           <Route path="/intelligence" element={<MarketIntelligence />} />
           <Route path="/strategies" element={<StrategyEngine />} />
           <Route path="/ml" element={<MachineLearning />} />
+          <Route path="/risk-management" element={<RiskManagement />} />
         </Routes>
       </MainLayout>
     </BrowserRouter>
