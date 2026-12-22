@@ -364,3 +364,16 @@
 - Bumped `configs/backtesting.yaml` to `v1.0.1` (immutable `config_hash` check, preserving `v1.0.0` DB records) and applied Alembic `20261222_0014` (`processed_rows`, `total_rows` on `backtest_runs`).
 - Implemented `DatabaseIntradayOptionQuoteProvider`, `NSE:NIFTY50-INDEX`-only spot counting, `configuration_version="1.0.1"` snapshot/contract reconciliation (`13,284` snapshots / `1,230,237` contract rows), pending-order causal execution (`opened_on_bar_idx` preventing pre-entry bar exit leakage), whole-lot depth enforcement, `IsolatedPortfolioState` -> Risk Engine integration, daily-equity-return Sharpe/Sortino/Calmar, `NOT_APPLICABLE` empty leakage audits, arithmetic-vs-execution stress labeling, and cooperative cancellation.
 - Completed Phase 13.1 split-separated eligibility replay (`bt_b30e429e9eaf48`, `10.078s`, `32.43 MB` peak): `train=8,903`, `validation=2,193`, `calibration=1,451`, total `12,547` (`ml_rejections=9,068`, `risk_rejections=12,547`, `timestamp_violations=0`).
+
+
+## Phase 14 — FYERS & Live Market Data Integration (v1.0.0)
+- **Base Commit**: `280c3b0aa175abbee0863fc7f45cf301cd35663b`
+- **Database Migration**: `20261222_0015_add_phase14_live_data_tables.py` (7 live-data & broker tables)
+- **Implemented**:
+  - Phase 13.1/14 integration safeguards (`backtesting/data_loader.py`, `backtesting/portfolio.py`, `backtesting/engine.py`, `core/config.py`)
+  - Read-only FYERS broker services (`backend/app/services/broker/fyers/*`) including OAuth v3, token persistence, rate limiter, symbol master, expired F&O checkpointed ingestion, options chain, market depth, and WebSocket client
+  - Live data pipeline (`backend/app/services/live_data/*`) including tick normalization, candle aggregation, option quote recorder, gap recovery, shadow ML inference, and independent holdout collector
+  - API routes (`/api/v1/broker/*`, `/api/v1/live/*`, `/api/v1/ml/holdout-readiness`) and React `/live-market` dashboard (`frontend/src/pages/LiveMarket.jsx`)
+- **Safety & Verification**:
+  - `LIVE_TRADING_ENABLED=false`, `FYERS_ORDER_EXECUTION_ENABLED=false`, `execution_authorized=false`, `training_authorized=false`, `phase15_authorized=false`
+  - Mocked backend & frontend test suites passed; real FYERS OAuth login and market-hours streaming remain pending owner credentials.

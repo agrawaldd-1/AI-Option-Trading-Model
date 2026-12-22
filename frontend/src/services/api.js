@@ -146,3 +146,39 @@ export async function fetchBacktestPerformance(runId) {
   const response = await apiClient.get(`/backtesting/runs/${runId}/performance`);
   return response.data;
 }
+
+export async function fetchBrokerStatus() {
+  const response = await apiClient.get("/broker/status");
+  return response.data;
+}
+
+export async function fetchLiveStatus() {
+  const response = await apiClient.get("/live/status");
+  return response.data;
+}
+
+export async function fetchLiveDataCoverage() {
+  const response = await apiClient.get("/live/data-coverage");
+  return response.data;
+}
+
+export async function fetchLiveIngestionJobs(limit = 10) {
+  const response = await apiClient.get("/live/ingestion-jobs", { params: { limit } });
+  return response.data;
+}
+
+export async function fetchFyersLoginUrl(authToken) {
+  const response = await apiClient.get("/broker/auth/login-url", {
+    headers: authToken ? { "X-Risk-Auth-Token": authToken } : {},
+  });
+  return response.data;
+}
+
+export async function disconnectFyersBroker(authToken) {
+  const response = await apiClient.post(
+    "/broker/disconnect",
+    {},
+    { headers: authToken ? { "X-Risk-Auth-Token": authToken } : {} }
+  );
+  return response.data;
+}

@@ -63,6 +63,9 @@ export default function MainLayout({ children }) {
               <NavLink to="/backtesting" className={navLinkClass}>
                 Backtesting
               </NavLink>
+              <NavLink to="/live-market" className={navLinkClass}>
+                Live Market
+              </NavLink>
             </nav>
           </div>
 

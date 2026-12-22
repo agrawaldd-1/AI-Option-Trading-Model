@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     FYERS_API_BASE_URL: str = "https://api-t1.fyers.in/api/v3"
     FYERS_DATA_API_BASE_URL: str = "https://api-t1.fyers.in/data"
     FYERS_WEBSOCKET_ENABLED: bool = False
+    FYERS_DATA_ENABLED: bool = False
+    FYERS_ORDER_EXECUTION_ENABLED: bool = False
+    FYERS_PLAN_TIER: Literal["STANDARD", "PRIME"] = "STANDARD"
 
     MARKET_DATA_TIMEZONE: str = "Asia/Kolkata"
     MARKET_DATA_REQUEST_TIMEOUT: int = Field(default=30, ge=1, le=120)
@@ -74,6 +77,8 @@ class Settings(BaseSettings):
                 raise ValueError("DEBUG must be False in production.")
         if self.LIVE_TRADING_ENABLED:
             raise ValueError("LIVE_TRADING_ENABLED cannot be True in V1.")
+        if self.FYERS_ORDER_EXECUTION_ENABLED:
+            raise ValueError("FYERS_ORDER_EXECUTION_ENABLED cannot be True in Phase 14 (market data only).")
         return self
 
 

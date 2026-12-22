@@ -113,6 +113,17 @@ def check_historical_execution_data_readiness(
     )
     intraday_exec_quotes_count = prov.count_executable_quotes(db)
     intraday_sessions = prov.count_sessions_with_quotes(db)
+    liquidity_covered_count = int(
+        db.execute(
+            select(func.count(OptionQuote.id)).where(
+                OptionQuote.bid_price.is_not(None),
+                OptionQuote.ask_price.is_not(None),
+                OptionQuote.bid_quantity > 0,
+                OptionQuote.ask_quantity > 0,
+                OptionQuote.exchange_timestamp.is_not(None),
+            )
+        ).scalar_one()
+    )
 
     status = "READY_FOR_HISTORICAL_BACKTEST" if intraday_exec_quotes_count > 0 else "INSUFFICIENT_EXECUTION_DATA"
     return {
@@ -125,6 +136,8 @@ def check_historical_execution_data_readiness(
         "eod_snapshots_v101_count": eod_snapshots_v101,
         "eod_contract_rows_v101_count": eod_contracts_total,
         "intraday_executable_option_quotes_count": intraday_exec_quotes_count,
+        "liquidity_covered_quotes_count": liquidity_covered_count,
+        "metadata_provenance_verified": eod_snapshots_v101 > 0,
         "per_session_intraday_execution_coverage": round(intraday_sessions / max(nifty_sessions, 1), 4),
         "missing_requirements": []
         if intraday_exec_quotes_count > 0

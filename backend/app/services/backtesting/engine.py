@@ -112,8 +112,10 @@ def _execute_bar_stream(
             )
             continue
 
-        # 1. Exit evaluation ONLY on bars strictly AFTER the bar that opened the position
+        # 1. Exit evaluation ONLY on bars strictly AFTER the bar that opened the position, matching contract identity
         if open_trade is not None and idx > open_trade["opened_on_bar_idx"]:
+            if bar.contract_symbol != open_trade["contract_symbol"]:
+                continue
             portfolio.mark_to_market(open_trade["entry_price"], None if bar.missing_exit_quote else bar.bid, open_trade["quantity"])
             ex_res = evaluate_virtual_exit(
                 bar_open=bar.open,
@@ -414,6 +416,7 @@ def run_backtest(db: Session, req: BacktestRunRequest) -> dict[str, Any]:
                     "research_only": True,
                     "execution_authorized": False,
                 }
+            raise ValueError("HISTORICAL_OPTIONS_BACKTEST must use database OptionQuote stream, never synthetic_bars.")
 
         if req.mode == "HISTORICAL_DATA_ELIGIBILITY":
             elig = run_backtest_eligibility_replay(

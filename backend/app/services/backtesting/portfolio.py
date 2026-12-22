@@ -79,6 +79,12 @@ class IsolatedPortfolioState:
         self.open_positions_count = max(0, self.open_positions_count - 1)
         self.unresolved_positions_count += 1
 
+    def rollover_session(self, new_date_ist) -> None:
+        self.daily_realized_pnl = 0.0
+        self.daily_trades_count = 0
+        if new_date_ist.weekday() == 0:
+            self.weekly_realized_pnl = 0.0
+
     def close_position_and_settle(self, reserved_inr: float, net_pnl_inr: float, charges_inr: float, slip_inr: float, ts: datetime) -> None:
         rel = min(reserved_inr, self.reserved_capital)
         self.reserved_capital -= rel

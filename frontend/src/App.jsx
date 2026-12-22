@@ -3,6 +3,7 @@ import MainLayout from "./layouts/MainLayout";
 import Backtesting from "./pages/Backtesting";
 import ChartPatterns from "./pages/ChartPatterns";
 import Dashboard from "./pages/Dashboard";
+import LiveMarket from "./pages/LiveMarket";
 import MachineLearning from "./pages/MachineLearning";
 import MarketData from "./pages/MarketData";
 import MarketIntelligence from "./pages/MarketIntelligence";
@@ -30,6 +31,7 @@ export default function App() {
           <Route path="/ml" element={<MachineLearning />} />
           <Route path="/risk-management" element={<RiskManagement />} />
           <Route path="/backtesting" element={<Backtesting />} />
+          <Route path="/live-market" element={<LiveMarket />} />
         </Routes>
       </MainLayout>
     </BrowserRouter>

@@ -460,3 +460,14 @@ def list_frozen_research_decision_logs(
             for r in rows
         ],
     }
+
+
+@router.get("/holdout-readiness")
+def get_ml_holdout_readiness(db: Session = Depends(get_db)) -> dict[str, Any]:
+    policy = load_frozen_research_policy()
+    return {
+        **check_independent_holdout_readiness(db, policy),
+        "research_only": True,
+        "execution_authorized": False,
+        "live_trading_enabled": False,
+    }
