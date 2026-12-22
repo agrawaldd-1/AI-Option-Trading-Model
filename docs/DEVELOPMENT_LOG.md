@@ -377,3 +377,15 @@
 - **Safety & Verification**:
   - `LIVE_TRADING_ENABLED=false`, `FYERS_ORDER_EXECUTION_ENABLED=false`, `execution_authorized=false`, `training_authorized=false`, `phase15_authorized=false`
   - Mocked backend & frontend test suites passed; real FYERS OAuth login and market-hours streaming remain pending owner credentials.
+
+
+## Phase 14.1 — Operational FYERS Market Data Integration & Security Hardening
+- **Base Commit**: `ab37277d5c4d1d7a5169df923c6b933697b1889b`
+- **Database Migration**: `20261223_0016_phase14_1_hardening.py` (encrypted token storage, state expiry, connectivity verification timestamp, queue overflow count, heartbeat timestamp, gap status)
+- **Hardened & Implemented**:
+  - Authenticated symmetric token encryption (`token_manager.py`), atomic single-use time-limited OAuth state (`authentication.py`), and shared active token session across REST and WebSocket clients
+  - Strict read-only endpoint allowlist & order-execution blocklist (`configuration.py`, `client.py`), plus `POST /api/v1/broker/verify-connectivity`
+  - Managed background ingestion worker (`LiveIngestionWorkerManager`), bounded queue overflow accounting, cumulative volume delta calculation, duplicate/conflict/out-of-order tick rejection, 15m/1h/1d aggregation, and causal `OptionQuote` recording
+  - Actual provider fetch & DB persistence for historical catch-up sync, gap detection/recovery (`RECOVERED` vs `UNRECOVERABLE`), and resumable expired-options ingestion (`MarketCandle`, never `OptionQuote`)
+  - Functional live feature/strategy/shadow-ML pipeline (`ONLINE_LIVE_FEATURES_V1`, `ONLINE_LIVE_STRATEGY_V1`, frozen `full_99_baseline_control_binary_lr_906a5473` / `11d5.1.0`, fail-closed on stale/incomplete data)
+  - Updated `FYERS_SETUP_GUIDE.md` with exact env vars (`FYERS_CLIENT_ID`, `FYERS_SECRET_KEY`, `FYERS_REDIRECT_URI`) and `/api/v1/broker/auth/callback`

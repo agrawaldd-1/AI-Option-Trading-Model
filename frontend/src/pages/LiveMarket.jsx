@@ -91,13 +91,18 @@ export default function LiveMarket() {
           <div className="mt-1 text-lg font-semibold text-white">
             {broker?.authenticated ? "AUTHENTICATED" : "DISCONNECTED"}
           </div>
+          <div className="mt-1 text-xs text-slate-400">
+            Creds: {broker?.credentials_configured ? "YES" : "NO"} | Token: {broker?.token_present ? "YES" : "NO"} | REST:{" "}
+            {broker?.connectivity_verified ? "VERIFIED" : "UNVERIFIED"}
+          </div>
           <div className="mt-1 text-xs text-slate-400">Plan: {broker?.plan_tier || "STANDARD"}</div>
         </div>
         <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-4">
           <div className="text-xs text-slate-400">WebSocket Feed Health</div>
           <div className="mt-1 text-lg font-semibold text-white">{feed?.feed_status || "DISCONNECTED"}</div>
           <div className="mt-1 text-xs text-slate-400">
-            Delay: {feed?.delay_seconds != null ? `${feed.delay_seconds}s` : "UNAVAILABLE"}
+            Freshness: {feed?.freshness_status || "NO_DATA"} | Delay:{" "}
+            {feed?.delay_seconds != null ? `${feed.delay_seconds}s` : "UNAVAILABLE"}
           </div>
         </div>
         <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-4">

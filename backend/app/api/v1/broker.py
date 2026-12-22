@@ -10,6 +10,7 @@ from app.services.broker.fyers.authentication import (
     disconnect_fyers,
     exchange_fyers_auth_code,
     get_auth_status,
+    verify_fyers_connectivity,
 )
 from app.services.broker.fyers.health import get_broker_health
 
@@ -24,6 +25,11 @@ def broker_status(db: Session = Depends(get_db)) -> dict[str, Any]:
 @router.get("/auth/status")
 def broker_auth_status(db: Session = Depends(get_db)) -> dict[str, Any]:
     return {**get_auth_status(db), **SAFETY_FLAGS}
+
+
+@router.post("/verify-connectivity")
+def broker_verify_connectivity(_op: str = Depends(require_risk_auth), db: Session = Depends(get_db)) -> dict[str, Any]:
+    return {**verify_fyers_connectivity(db), **SAFETY_FLAGS}
 
 
 @router.get("/auth/login-url")

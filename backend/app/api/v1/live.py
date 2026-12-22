@@ -7,8 +7,11 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.risk import SAFETY_FLAGS, require_risk_auth
 from app.db.session import get_db
+from app.models.instrument import Instrument
 from app.models.options_analysis import OptionQuote
 from app.services.backtesting.data_loader import check_historical_execution_data_readiness
+from app.services.broker.fyers.authentication import get_auth_status
+from app.services.live_data.data_quality import get_live_data_quality_summary
 from app.services.live_data.holdout_collector import get_holdout_collection_status
 from app.services.live_data.ingestion import (
     start_live_ingestion_job,
@@ -26,11 +29,15 @@ class StartIngestionRequest(BaseModel):
 
 @router.get("/status")
 def live_status(db: Session = Depends(get_db)) -> dict[str, Any]:
+    auth = get_auth_status(db)
     health = get_live_feed_health_status(db)
     holdout = get_holdout_collection_status(db)
+    quality = get_live_data_quality_summary(db)
     return {
+        "auth_status": auth,
         "feed_health": health,
         "holdout_collection": holdout,
+        "data_quality": quality,
         "market_hours_streaming_verified": False,
         **SAFETY_FLAGS,
     }
@@ -64,12 +71,49 @@ def live_quotes(limit: int = Query(default=50, ge=1, le=200), db: Session = Depe
 
 
 @router.get("/options-chain")
-def live_options_chain(db: Session = Depends(get_db)) -> dict[str, Any]:
-    cnt = int(db.execute(select(func.count(OptionQuote.id))).scalar_one())
+def live_options_chain(limit: int = Query(default=50, ge=1, le=200), db: Session = Depends(get_db)) -> dict[str, Any]:
+    cnt = int(
+        db.execute(
+            select(func.count(OptionQuote.id)).where(
+                OptionQuote.bid_price.is_not(None),
+                OptionQuote.ask_price.is_not(None),
+                OptionQuote.bid_price > 0,
+                OptionQuote.ask_price >= OptionQuote.bid_price,
+            )
+        ).scalar_one()
+    )
+    rows = db.execute(
+        select(OptionQuote, Instrument)
+        .join(Instrument, Instrument.id == OptionQuote.instrument_id)
+        .where(
+            OptionQuote.bid_price.is_not(None),
+            OptionQuote.ask_price.is_not(None),
+            OptionQuote.bid_price > 0,
+            OptionQuote.ask_price >= OptionQuote.bid_price,
+        )
+        .order_by(OptionQuote.exchange_timestamp.desc(), OptionQuote.id.desc())
+        .limit(limit)
+    ).all()
     return {
         "status": "AVAILABLE" if cnt > 0 else "UNAVAILABLE_DISCONNECTED",
         "intraday_quotes_count": cnt,
-        "items": [],
+        "items": [
+            {
+                "symbol": inst.symbol,
+                "option_type": inst.option_type,
+                "strike_price": float(inst.strike_price) if inst.strike_price is not None else None,
+                "expiry_date": inst.expiry_date.isoformat() if inst.expiry_date else None,
+                "exchange_timestamp": q.exchange_timestamp.isoformat(),
+                "ltp": float(q.last_traded_price) if q.last_traded_price is not None else None,
+                "bid_price": float(q.bid_price),
+                "ask_price": float(q.ask_price),
+                "bid_quantity": q.bid_quantity,
+                "ask_quantity": q.ask_quantity,
+                "volume": q.volume,
+                "open_interest": q.open_interest,
+            }
+            for q, inst in rows
+        ],
         **SAFETY_FLAGS,
     }
 
