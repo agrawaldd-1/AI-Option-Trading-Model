@@ -1,3 +1,4 @@
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -150,14 +151,15 @@ def test_risk_engine_rejections_and_kill_switch_priority():
     db = SessionLocal()
     try:
         acct_uid = "SIM_TEST_REJ"
+        ep_ok = f"EP_OK_{uuid.uuid4().hex[:8]}"
         # 1. Valid synthetic approval
-        res_ok = evaluate_risk_decision(db, _valid_req(account_uid=acct_uid, source_episode_key="EP_OK_1"))
+        res_ok = evaluate_risk_decision(db, _valid_req(account_uid=acct_uid, source_episode_key=ep_ok))
         assert res_ok["risk_decision"] == "RISK_APPROVED"
         assert res_ok["execution_authorized"] is False
         assert res_ok["proposal"] is not None
 
         # 2. Duplicate episode prevention
-        res_dup = evaluate_risk_decision(db, _valid_req(account_uid=acct_uid, source_episode_key="EP_OK_1"))
+        res_dup = evaluate_risk_decision(db, _valid_req(account_uid=acct_uid, source_episode_key=ep_ok))
         assert res_dup["duplicate_episode_reused"] is True
 
         # 3. EOD contract, unverified lot size, excessive spread, malformed price
