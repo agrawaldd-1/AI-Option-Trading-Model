@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     FYERS_SECRET_KEY: str = ""
     FYERS_REDIRECT_URI: str = ""
     FYERS_ACCESS_TOKEN: str = ""
+    FYERS_TOKEN_ENCRYPTION_KEY: str = ""
     FYERS_API_BASE_URL: str = "https://api-t1.fyers.in/api/v3"
     FYERS_DATA_API_BASE_URL: str = "https://api-t1.fyers.in/data"
     FYERS_WEBSOCKET_ENABLED: bool = False
@@ -72,6 +73,14 @@ class Settings(BaseSettings):
             ):
                 raise ValueError(
                     "Production/staging requires a strong RISK_OPERATOR_API_KEY (>= 24 chars, distinct from SECRET_KEY)."
+                )
+            if (
+                not self.FYERS_TOKEN_ENCRYPTION_KEY
+                or self.FYERS_TOKEN_ENCRYPTION_KEY == self.SECRET_KEY
+                or len(self.FYERS_TOKEN_ENCRYPTION_KEY) < 32
+            ):
+                raise ValueError(
+                    "Production/staging requires a dedicated FYERS_TOKEN_ENCRYPTION_KEY (>= 32 chars, distinct from SECRET_KEY)."
                 )
             if self.DEBUG:
                 raise ValueError("DEBUG must be False in production.")

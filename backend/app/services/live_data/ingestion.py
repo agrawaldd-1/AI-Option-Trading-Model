@@ -117,22 +117,64 @@ class LiveIngestionWorkerManager:
         )
         db.commit()
 
+        max_heartbeat_staleness_sec = 45.0
         while not self._stop_event.is_set():
+            # Enforce token expiry/revocation in streaming loop
+            from app.services.broker.fyers.token_manager import get_active_token_session
+            from app.services.live_data.gap_recovery import record_detected_gap, recover_gaps_from_provider
+
+            if get_active_token_session(db) is None and not self._settings_env_token():
+                job = db.execute(select(LiveIngestionJob).where(LiveIngestionJob.job_uid == job_uid)).scalar_one_or_none()
+                if job is not None and job.status == "RUNNING":
+                    job.status = "STOPPED"
+                    job.error_details = "TOKEN_EXPIRED_OR_REVOKED"
+                    job.completed_at = datetime.now(timezone.utc)
+                    db.commit()
+                break
+
             try:
                 batch = await ws_client._ws.receive_sample_ticks(count=1, timeout_seconds=1.0)
                 for msg in batch:
-                    ws_client.enqueue_tick(msg)
+                    if msg.get("s") == "ok" or msg.get("type") == "sub_ack":
+                        ws_client.record_subscription_ack(msg)
+                    else:
+                        ws_client.record_heartbeat()
+                        ws_client.enqueue_tick(msg)
                 process_queued_ticks(db, job_uid=job_uid, ws_client=ws_client, tick_proc=tick_proc, agg=agg, ws_sess=ws_sess)
             except asyncio.TimeoutError:
+                now = datetime.now(timezone.utc)
                 job = db.execute(select(LiveIngestionJob).where(LiveIngestionJob.job_uid == job_uid)).scalar_one_or_none()
                 if job is not None:
-                    job.last_heartbeat_at = datetime.now(timezone.utc)
+                    job.last_heartbeat_at = now
                     db.commit()
+                if (
+                    ws_client.last_heartbeat_at is not None
+                    and (now - ws_client.last_heartbeat_at).total_seconds() > max_heartbeat_staleness_sec
+                ):
+                    await ws_client.reconnect_and_resubscribe()
                 continue
+            except Exception as ws_exc:
+                gap_start = ws_client.last_heartbeat_at or datetime.now(timezone.utc)
+                gap_end = datetime.now(timezone.utc)
+                for sym in symbols:
+                    record_detected_gap(db, instrument_symbol=sym, timeframe="5m", gap_start=gap_start, gap_end=gap_end)
+                delay = ws_client.next_reconnect_delay()
+                await asyncio.sleep(min(delay, 5.0))
+                await ws_client.reconnect_and_resubscribe()
+                try:
+                    recover_gaps_from_provider(db, provider=get_fyers_client(db=db))
+                except Exception:
+                    pass
+                ws_sess.status = "RECONNECTED"
+                db.commit()
         await ws_client.close()
         ws_sess.status = "CLOSED"
         ws_sess.ended_at = datetime.now(timezone.utc)
         db.commit()
+
+    @staticmethod
+    def _settings_env_token() -> bool:
+        return bool(get_settings().FYERS_ACCESS_TOKEN.strip())
 
 
 _WORKER_MANAGER = LiveIngestionWorkerManager()

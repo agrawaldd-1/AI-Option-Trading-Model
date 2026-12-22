@@ -1,4 +1,4 @@
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -79,53 +79,106 @@ class LiveCandleAggregator:
             cur["last_received_at"] = max(cur["last_received_at"], rec)
         return completed_bar
 
+    def finalize_session_end(
+        self,
+        symbol: str,
+        session_date_ist: date,
+        *,
+        finalized_at: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Close and finalize the last forming 5m candle at NSE session end (15:30 IST)."""
+        cur = self.forming.get(symbol)
+        if cur is None or cur["timestamp"].astimezone(IST).date() != session_date_ist:
+            return None
+        self.forming.pop(symbol)
+        cur["completed"] = True
+        session_close_utc = datetime.combine(session_date_ist, time(15, 30), tzinfo=IST).astimezone(timezone.utc)
+        ref = finalized_at or datetime.now(timezone.utc)
+        if ref.tzinfo is None:
+            ref = ref.replace(tzinfo=timezone.utc)
+        cur["available_at"] = max(cur["timestamp"] + timedelta(minutes=5), session_close_utc, cur.get("last_received_at", ref))
+        self.completed.append(cur)
+        return cur
 
-def _bucket_start_for_timeframe(ts_utc: datetime, target_timeframe: str) -> datetime:
+
+def _bucket_start_and_expected_bars(ts_utc: datetime, target_timeframe: str) -> tuple[datetime, int, datetime]:
     ist_dt = ts_utc.astimezone(IST)
     if target_timeframe == "15m":
         bmin = (ist_dt.minute // 15) * 15
-        return ist_dt.replace(minute=bmin, second=0, microsecond=0).astimezone(timezone.utc)
+        b_start = ist_dt.replace(minute=bmin, second=0, microsecond=0).astimezone(timezone.utc)
+        return b_start, 3, b_start + timedelta(minutes=15)
     if target_timeframe == "1h":
-        # NSE hourly buckets align from 09:15 IST (09:15, 10:15, ..., 15:15 partial)
         mins_since_open = (ist_dt.hour * 60 + ist_dt.minute) - (9 * 60 + 15)
         idx = max(0, mins_since_open // 60)
         start_total_min = (9 * 60 + 15) + idx * 60
-        return ist_dt.replace(
+        b_start_ist = ist_dt.replace(
             hour=start_total_min // 60,
             minute=start_total_min % 60,
             second=0,
             microsecond=0,
-        ).astimezone(timezone.utc)
+        )
+        b_start = b_start_ist.astimezone(timezone.utc)
+        # 15:15-15:30 IST is the partial 15-minute (3x 5m) session-end 1h bar
+        if b_start_ist.time() == time(15, 15):
+            return b_start, 3, b_start + timedelta(minutes=15)
+        return b_start, 12, b_start + timedelta(hours=1)
     if target_timeframe == "1d":
-        return ist_dt.replace(hour=9, minute=15, second=0, microsecond=0).astimezone(timezone.utc)
+        b_start = ist_dt.replace(hour=9, minute=15, second=0, microsecond=0).astimezone(timezone.utc)
+        b_close = ist_dt.replace(hour=15, minute=30, second=0, microsecond=0).astimezone(timezone.utc)
+        return b_start, 75, b_close
     raise ValueError(f"Unsupported aggregation timeframe: {target_timeframe}")
+
+
+def _are_consecutive_5m_bars(group: list[dict[str, Any]], b_start: datetime, expected_count: int) -> bool:
+    if len(group) != expected_count:
+        return False
+    expected_ts = [b_start + timedelta(minutes=5 * i) for i in range(expected_count)]
+    actual_ts = [g["timestamp"] for g in group]
+    return actual_ts == expected_ts
 
 
 def aggregate_higher_timeframes_from_5m(
     bars_5m: list[dict[str, Any]],
     target_timeframe: str,
 ) -> list[dict[str, Any]]:
-    """Aggregate completed 5m bars into calendar-aware 15m, 1h, or 1d bars."""
+    """
+    Aggregate completed 5m bars into calendar-aligned 15m, 1h, or 1d bars ONLY when
+    all consecutive constituent 5m candles for the full interval are present.
+    """
     if not bars_5m:
         return []
-    grouped: dict[tuple[str, datetime], list[dict[str, Any]]] = {}
+    grouped: dict[tuple[str, datetime], tuple[int, datetime, list[dict[str, Any]]]] = {}
     for bar in sorted(bars_5m, key=lambda b: b["timestamp"]):
-        b_start = _bucket_start_for_timeframe(bar["timestamp"], target_timeframe)
-        grouped.setdefault((bar["symbol"], b_start), []).append(bar)
+        if not bar.get("completed"):
+            continue
+        b_start, exp_count, b_close = _bucket_start_and_expected_bars(bar["timestamp"], target_timeframe)
+        key = (bar["symbol"], b_start)
+        if key not in grouped:
+            grouped[key] = (exp_count, b_close, [])
+        grouped[key][2].append(bar)
 
     out: list[dict[str, Any]] = []
-    for (sym, b_start), group in sorted(grouped.items(), key=lambda kv: kv[0][1]):
+    for (sym, b_start), (exp_count, b_close, group) in sorted(grouped.items(), key=lambda kv: kv[0][1]):
+        # Deduplicate constituent 5m timestamps before validating consecutiveness
+        by_ts = {g["timestamp"]: g for g in group}
+        ordered = [by_ts[ts] for ts in sorted(by_ts)]
+        if not _are_consecutive_5m_bars(ordered, b_start, exp_count):
+            continue
+        max_avail = max(
+            [b_close] + [g["available_at"] for g in ordered if g.get("available_at") is not None]
+        )
         out.append(
             {
                 "symbol": sym,
                 "timeframe": target_timeframe,
                 "timestamp": b_start,
-                "open": float(group[0]["open"]),
-                "high": max(float(g["high"]) for g in group),
-                "low": min(float(g["low"]) for g in group),
-                "close": float(group[-1]["close"]),
-                "volume": sum(int(g.get("volume", 0)) for g in group),
-                "open_interest": group[-1].get("open_interest"),
+                "available_at": max_avail,
+                "open": float(ordered[0]["open"]),
+                "high": max(float(g["high"]) for g in ordered),
+                "low": min(float(g["low"]) for g in ordered),
+                "close": float(ordered[-1]["close"]),
+                "volume": sum(int(g.get("volume", 0)) for g in ordered),
+                "open_interest": ordered[-1].get("open_interest"),
                 "completed": True,
             }
         )
@@ -138,12 +191,13 @@ def persist_completed_candle(
     *,
     data_source: str = "FYERS_LIVE_V3",
 ) -> bool:
-    """Idempotently persist a completed candle into MarketCandle."""
+    """Idempotently persist a completed candle with actual availability provenance into MarketCandle."""
     if not bar.get("completed"):
         return False
     inst = db.execute(select(Instrument).where(Instrument.symbol == bar["symbol"]).limit(1)).scalar_one_or_none()
     if inst is None:
         return False
+    avail = bar.get("available_at")
     stmt = (
         pg_insert(MarketCandle)
         .values(
@@ -159,6 +213,7 @@ def persist_completed_candle(
             provider="fyers",
             source_version=data_source,
             quality_status="VALID",
+            available_at=avail,
         )
         .on_conflict_do_nothing(constraint="uq_market_candles_inst_tf_ts_prov")
     )

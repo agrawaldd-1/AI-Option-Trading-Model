@@ -90,14 +90,46 @@ class FyersWebSocketManager:
         self._subscribed_symbols.difference_update(symbols)
 
     @staticmethod
-    def normalize_tick(raw_message: str | bytes) -> dict[str, Any]:
-        """Normalize incoming JSON tick payload into canonical dict."""
-        data = json.loads(raw_message)
+    def _parse_epoch_utc(val: Any) -> datetime | None:
+        if val is None:
+            return None
+        if isinstance(val, datetime):
+            return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
+        if isinstance(val, (int, float)):
+            return datetime.fromtimestamp(float(val), tz=timezone.utc)
+        if isinstance(val, str):
+            dt = datetime.fromisoformat(val)
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        return None
+
+    @staticmethod
+    def normalize_tick(raw_message: str | bytes | dict[str, Any]) -> dict[str, Any]:
+        """Normalize incoming FYERS WebSocket tick payload without fabricating missing fields."""
+        data = raw_message if isinstance(raw_message, dict) else json.loads(raw_message)
+        ex_raw = (
+            data.get("exch_feed_time")
+            or data.get("last_traded_time")
+            or data.get("tt")
+            or data.get("timestamp")
+        )
+        ex_ts = FyersWebSocketManager._parse_epoch_utc(ex_raw)
+        bid_p = data.get("bid_price") if data.get("bid_price") is not None else data.get("bid")
+        ask_p = data.get("ask_price") if data.get("ask_price") is not None else data.get("ask")
+        bid_q = data.get("bid_size") if data.get("bid_size") is not None else data.get("bid_qty")
+        ask_q = data.get("ask_size") if data.get("ask_size") is not None else data.get("ask_qty")
+        vol_raw = data.get("vol_traded_today") if data.get("vol_traded_today") is not None else data.get("v")
         return {
             "provider": "fyers",
+            "type": data.get("type") or data.get("T"),
+            "s": data.get("s"),
             "symbol": data.get("symbol") or data.get("n"),
+            "exchange_timestamp": ex_ts.isoformat() if ex_ts is not None else None,
             "ltp": str(Decimal(str(data["ltp"]))) if data.get("ltp") is not None else None,
-            "volume": int(data["vol_traded_today"]) if data.get("vol_traded_today") is not None else None,
+            "bid_price": float(bid_p) if bid_p is not None else None,
+            "ask_price": float(ask_p) if ask_p is not None else None,
+            "bid_quantity": int(bid_q) if bid_q is not None else None,
+            "ask_quantity": int(ask_q) if ask_q is not None else None,
+            "volume": int(vol_raw) if vol_raw is not None else None,
             "oi": int(data["oi"]) if data.get("oi") is not None else None,
             "received_at": datetime.now(timezone.utc).isoformat(),
             "raw": data,

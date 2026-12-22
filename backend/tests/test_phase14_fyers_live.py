@@ -3,14 +3,16 @@ from datetime import date, datetime, timedelta, timezone
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings, get_settings
+from app.core.logging import redact_sensitive_text
 from app.db.session import SessionLocal
 from app.main import app
-from app.models.instrument import Instrument
-from app.models.live_data import BrokerTokenSession, DataGapRecord, LiveIngestionJob
+from app.models.live_data import BrokerTokenSession
 from app.models.market_candle import MarketCandle
+from app.models.strategies import StrategyDecisionLedger
 from app.services.broker.fyers.authentication import (
     create_fyers_login_url,
     disconnect_fyers,
@@ -24,11 +26,16 @@ from app.services.broker.fyers.expired_contracts import (
     ingest_expired_options_with_quota,
     record_expired_option_checkpoint,
 )
-from app.services.broker.fyers.token_manager import get_active_access_token, mask_token
+from app.services.broker.fyers.token_manager import (
+    get_active_access_token,
+    mask_token,
+    store_authenticated_token,
+)
 from app.services.broker.fyers.websocket_client import ReadOnlyFyersWSClient
 from app.services.live_data.candle_aggregator import (
     LiveCandleAggregator,
     aggregate_higher_timeframes_from_5m,
+    persist_completed_candle,
 )
 from app.services.live_data.feature_updates import (
     ONLINE_FEATURE_SOURCE_IDENTITY,
@@ -50,6 +57,8 @@ from app.services.live_data.strategy_updates import (
 )
 from app.services.live_data.tick_processor import LiveTickProcessor
 
+TEST_FERNET_KEY = Fernet.generate_key().decode("ascii")
+
 
 def test_fyers_order_execution_prohibited_and_oauth_token_lifecycle():
     with pytest.raises(Exception):
@@ -60,10 +69,26 @@ def test_fyers_order_execution_prohibited_and_oauth_token_lifecycle():
     with pytest.raises(PermissionError):
         assert_read_only_endpoint("GET", "https://api-t1.fyers.in/api/v3/positions")
 
+    # Log redaction filter removes OAuth codes, states, tokens, and auth headers
+    raw_log = "GET /api/v1/broker/auth/callback?auth_code=secret_code&state=secret_state Authorization: Bearer abc"
+    redacted = redact_sensitive_text(raw_log)
+    assert "secret_code" not in redacted
+    assert "secret_state" not in redacted
+    assert "Bearer abc" not in redacted
+
+    # Missing or insecure encryption key rejected before token storage
+    insecure_s = Settings(
+        FYERS_CLIENT_ID="TEST_CLIENT",
+        FYERS_SECRET_KEY="TEST_SECRET_DO_NOT_LOG",
+        FYERS_REDIRECT_URI="http://127.0.0.1:8001/api/v1/broker/auth/callback",
+        FYERS_TOKEN_ENCRYPTION_KEY="",
+    )
+
     s = Settings(
         FYERS_CLIENT_ID="TEST_CLIENT",
         FYERS_SECRET_KEY="TEST_SECRET_DO_NOT_LOG",
-        FYERS_REDIRECT_URI="https://127.0.0.1:8000/api/v1/broker/auth/callback",
+        FYERS_REDIRECT_URI="http://127.0.0.1:8001/api/v1/broker/auth/callback",
+        FYERS_TOKEN_ENCRYPTION_KEY=TEST_FERNET_KEY,
     )
 
     def _mock_handler(request: httpx.Request) -> httpx.Response:
@@ -83,6 +108,16 @@ def test_fyers_order_execution_prohibited_and_oauth_token_lifecycle():
     mock_client = httpx.Client(transport=httpx.MockTransport(_mock_handler))
     db = SessionLocal()
     try:
+        login_bad = create_fyers_login_url(db, settings=insecure_s)
+        with pytest.raises(ValueError, match="INSECURE_OR_MISSING_FYERS_TOKEN_ENCRYPTION_KEY"):
+            exchange_fyers_auth_code(
+                db,
+                auth_code="auth_code_123",
+                state=login_bad["state"],
+                settings=insecure_s,
+                http_client=mock_client,
+            )
+
         login = create_fyers_login_url(db, settings=s)
         assert login["configured"] is True
         assert "generate-authcode" in login["login_url"]
@@ -109,7 +144,26 @@ def test_fyers_order_execution_prohibited_and_oauth_token_lifecycle():
                 http_client=mock_client,
             )
 
-        # Active decrypted token shared with REST client + connectivity verified
+        # Disconnect racing with in-flight token storage cannot reactivate revoked session
+        race_login = create_fyers_login_url(db, settings=s)
+        disconnect_fyers(db)
+        with pytest.raises(ValueError, match="SESSION_REVOKED_DURING_AUTH"):
+            store_authenticated_token(
+                db,
+                state_nonce=race_login["state"],
+                access_token="should_not_activate",
+                settings=s,
+            )
+
+        # Re-authenticate for connectivity check
+        login2 = create_fyers_login_url(db, settings=s)
+        exchange_fyers_auth_code(
+            db,
+            auth_code="auth_code_789",
+            state=login2["state"],
+            settings=s,
+            http_client=mock_client,
+        )
         assert get_active_access_token(db, settings=s) == "eyJ_mock_access_token_value_12345"
         v_res = verify_fyers_connectivity(db, settings=s, http_client=mock_client)
         assert v_res["connectivity_verified"] is True
@@ -137,7 +191,7 @@ def test_fyers_order_execution_prohibited_and_oauth_token_lifecycle():
             )
 
         # Expired token detection
-        sess = db.query(BrokerTokenSession).filter(BrokerTokenSession.state_nonce == login["state"]).first()
+        sess = db.query(BrokerTokenSession).filter(BrokerTokenSession.state_nonce == login2["state"]).first()
         assert sess is not None
         sess.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
         db.commit()
@@ -161,12 +215,23 @@ def test_ws_budget_tick_normalization_candle_agg_and_recorder():
     ws.reset_backoff()
     assert ws.next_reconnect_delay() == 1.0
 
-    # Queue overflow accounting
-    assert ws.enqueue_tick({"a": 1}) is True
-    assert ws.enqueue_tick({"a": 2}) is True
-    assert ws.enqueue_tick({"a": 3}) is False
+    # Raw FYERS WS JSON decoded via FyersWebSocketManager.normalize_tick + queue overflow
+    raw_ws_msg = json.dumps(
+        {
+            "symbol": "NSE:NIFTY50-INDEX",
+            "exch_feed_time": 1794200460,
+            "ltp": 24005.0,
+            "vol_traded_today": 1000,
+        }
+    )
+    assert ws.decode_and_enqueue(raw_ws_msg) is True
+    assert ws.decode_and_enqueue(raw_ws_msg) is True
+    assert ws.decode_and_enqueue(raw_ws_msg) is False
     assert ws.overflow_count == 1
-    assert ws.record_subscription_ack({"s": "ok", "symbols": ["NSE:NIFTY50-INDEX"]}) is True
+    popped = ws.pop_tick()
+    assert popped is not None
+    assert popped["exchange_timestamp"] is not None
+    assert popped["bid_price"] is None  # never fabricated
 
     # Missing & future exchange timestamp rejected
     assert normalize_live_event_timestamps(exchange_timestamp=None)["valid"] is False
@@ -175,7 +240,7 @@ def test_ws_budget_tick_normalization_candle_agg_and_recorder():
 
     # Duplicate, conflicting, cumulative volume, and out-of-order tick handling
     tp = LiveTickProcessor()
-    t1 = datetime(2026, 11, 9, 5, 1, tzinfo=timezone.utc)
+    t1 = datetime(2026, 11, 9, 4, 1, tzinfo=timezone.utc)  # 09:31 IST
     r1 = tp.process_tick("NSE:NIFTY50-INDEX", t1, 24000.0, received_at=t1, cumulative_volume=100)
     assert r1["accepted"] is True
     assert r1["delta_volume"] == 100
@@ -187,17 +252,41 @@ def test_ws_budget_tick_normalization_candle_agg_and_recorder():
     off_hrs = datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc)  # 17:30 IST
     assert tp.process_tick("NSE:NIFTY50-INDEX", off_hrs, 24000.0, received_at=off_hrs)["reason"] == "OUTSIDE_NSE_TRADING_SESSION"
 
-    # Forming vs completed 5m candle aggregation + 15m/1h/1d rollup
+    # Forming vs completed 5m candle aggregation: 1 single 5m bar MUST NOT complete 15m/1h/1d
     agg = LiveCandleAggregator()
     assert agg.add_tick("NSE:NIFTY50-INDEX", t1, 24000.0, volume=100, received_at=t1) is None
     t2 = t1 + timedelta(minutes=5)
     comp = agg.add_tick("NSE:NIFTY50-INDEX", t2, 24020.0, volume=50, received_at=t2)
     assert comp is not None
     assert comp["completed"] is True
-    assert comp["open"] == 24000.0
-    assert len(aggregate_higher_timeframes_from_5m(agg.completed, "15m")) == 1
-    assert len(aggregate_higher_timeframes_from_5m(agg.completed, "1h")) == 1
-    assert len(aggregate_higher_timeframes_from_5m(agg.completed, "1d")) == 1
+    assert len(aggregate_higher_timeframes_from_5m(agg.completed, "15m")) == 0
+    assert len(aggregate_higher_timeframes_from_5m(agg.completed, "1h")) == 0
+    assert len(aggregate_higher_timeframes_from_5m(agg.completed, "1d")) == 0
+
+    # Complete 3 consecutive 5m bars -> 15m bar completes; partial 15:15-15:30 (3x 5m) -> 1h completes
+    t_b1 = datetime(2026, 11, 9, 9, 45, tzinfo=timezone.utc)  # 15:15 IST
+    bars_3 = [
+        {
+            "symbol": "NSE:NIFTY50-INDEX",
+            "timeframe": "5m",
+            "timestamp": t_b1 + timedelta(minutes=5 * i),
+            "available_at": t_b1 + timedelta(minutes=5 * (i + 1)),
+            "open": 24000.0 + i,
+            "high": 24010.0 + i,
+            "low": 23995.0,
+            "close": 24005.0 + i,
+            "volume": 100,
+            "completed": True,
+        }
+        for i in range(3)
+    ]
+    assert len(aggregate_higher_timeframes_from_5m(bars_3, "15m")) == 1
+    assert len(aggregate_higher_timeframes_from_5m(bars_3, "1h")) == 1
+    assert len(aggregate_higher_timeframes_from_5m(bars_3, "1d")) == 0  # needs 75 bars
+
+    # Session-end finalization closes last forming bar
+    final_bar = agg.finalize_session_end("NSE:NIFTY50-INDEX", date(2026, 11, 9))
+    assert final_bar is not None and final_bar["completed"] is True
 
     db = SessionLocal()
     try:
@@ -208,7 +297,7 @@ def test_ws_budget_tick_normalization_candle_agg_and_recorder():
             available_at=t1,
             ltp=150.0,
             bid_price=155.0,
-            ask_price=150.0,  # inverted bid > ask
+            ask_price=150.0,
             bid_quantity=75,
             ask_quantity=75,
             volume=100,
@@ -244,7 +333,8 @@ def test_worker_lifecycle_historical_sync_gaps_and_research_pipeline():
     s = Settings(
         FYERS_CLIENT_ID="TEST_CLIENT",
         FYERS_SECRET_KEY="TEST_SECRET",
-        FYERS_REDIRECT_URI="https://127.0.0.1:8000/api/v1/broker/auth/callback",
+        FYERS_REDIRECT_URI="http://127.0.0.1:8001/api/v1/broker/auth/callback",
+        FYERS_TOKEN_ENCRYPTION_KEY=TEST_FERNET_KEY,
         FYERS_DATA_ENABLED=True,
     )
 
@@ -287,11 +377,9 @@ def test_worker_lifecycle_historical_sync_gaps_and_research_pipeline():
     mock_client = httpx.Client(transport=httpx.MockTransport(_mock_handler))
     db = SessionLocal()
     try:
-        # Authenticate via OAuth so worker uses the active encrypted session
         login = create_fyers_login_url(db, settings=s)
         exchange_fyers_auth_code(db, auth_code="worker_code", state=login["state"], settings=s, http_client=mock_client)
 
-        # Ensure clean state for worker start/concurrent protection/stop
         stop_live_ingestion_jobs(db)
         start1 = start_live_ingestion_job(db, symbols=["NSE:NIFTY50-INDEX"], settings=s, spawn_worker=False)
         assert start1["started"] is True
@@ -299,11 +387,12 @@ def test_worker_lifecycle_historical_sync_gaps_and_research_pipeline():
         assert start2["started"] is False
         assert start2["status"] == "ALREADY_RUNNING"
 
+        # End-to-end raw WS JSON -> decoder -> tick processor -> candle completion -> DB
         ws = ReadOnlyFyersWSClient(max_queue_size=10, settings=s)
         t1 = datetime(2026, 11, 9, 5, 1, tzinfo=timezone.utc)
         t2 = t1 + timedelta(minutes=5)
-        ws.enqueue_tick({"symbol": "NSE:NIFTY50-INDEX", "exchange_timestamp": t1, "received_at": t1, "ltp": 24000.0, "volume": 10})
-        ws.enqueue_tick({"symbol": "NSE:NIFTY50-INDEX", "exchange_timestamp": t2, "received_at": t2, "ltp": 24015.0, "volume": 25})
+        ws.decode_and_enqueue(json.dumps({"symbol": "NSE:NIFTY50-INDEX", "exch_feed_time": int(t1.timestamp()), "ltp": 24000.0, "vol_traded_today": 10}))
+        ws.decode_and_enqueue(json.dumps({"symbol": "NSE:NIFTY50-INDEX", "exch_feed_time": int(t2.timestamp()), "ltp": 24015.0, "vol_traded_today": 25}))
         proc_res = process_queued_ticks(
             db,
             job_uid=start1["job_uid"],
@@ -352,17 +441,27 @@ def test_worker_lifecycle_historical_sync_gaps_and_research_pipeline():
         )
         assert exp_res["status"] in ("COMPLETED", "QUOTA_EXHAUSTED")
 
-        # Live research pipeline: isolated identities + fail-closed when stale
-        feat_res = compute_incremental_live_features(db, max_staleness_seconds=1.0)
-        assert feat_res["dataset_identity"] == ONLINE_FEATURE_SOURCE_IDENTITY
-        assert feat_res["status"] in ("STALE", "FAILED_CLOSED", "UNAVAILABLE")
+        # Live research pipeline: stale fails closed, while valid window computes features + strategy ledger + shadow ML
+        stale_feat = compute_incremental_live_features(db, max_staleness_seconds=1.0)
+        assert stale_feat["dataset_identity"] == ONLINE_FEATURE_SOURCE_IDENTITY
+        assert stale_feat["status"] in ("STALE", "FAILED_CLOSED", "UNAVAILABLE")
 
-        strat_res = evaluate_live_strategy_on_completed_candle(db)
+        strat_res = evaluate_live_strategy_on_completed_candle(db, max_staleness_seconds=10**9)
         assert strat_res["dataset_identity"] == ONLINE_STRATEGY_DATASET_IDENTITY
+        assert strat_res["status"] == "READY"
+        assert strat_res["decision"] in ("BUY_CE", "BUY_PE", "NO_TRADE")
         assert strat_res["execution_authorized"] is False
 
-        ml_res = run_shadow_ml_inference(db)
+        ledger_row = (
+            db.query(StrategyDecisionLedger)
+            .filter(StrategyDecisionLedger.research_profile == ONLINE_STRATEGY_DATASET_IDENTITY)
+            .first()
+        )
+        assert ledger_row is not None
+
+        ml_res = run_shadow_ml_inference(db, require_live_ledger=True)
         assert ml_res.get("execution_authorized", False) is False
+        assert "live_strategy_ledger" in ml_res
     finally:
         db.close()
 

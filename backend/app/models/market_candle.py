@@ -53,6 +53,7 @@ class MarketCandle(Base):
     source_version: Mapped[str] = mapped_column(String(32), nullable=False, default="v1")
     quality_status: Mapped[str] = mapped_column(String(24), nullable=False, default="VALID", index=True)
     tradability_status: Mapped[str] = mapped_column(String(24), nullable=False, default="UNKNOWN", index=True)
+    available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ingested_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

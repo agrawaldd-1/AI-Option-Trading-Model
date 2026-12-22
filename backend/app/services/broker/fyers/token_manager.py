@@ -1,15 +1,23 @@
 import base64
 import hashlib
-import hmac
 import json
-import secrets
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from cryptography.fernet import Fernet, InvalidToken
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.models.live_data import BrokerTokenSession
+
+_INSECURE_DEFAULTS = frozenset(
+    {
+        "",
+        "dev-only-change-before-production",
+        "dev-risk-operator-key-change-me",
+        "change-me",
+    }
+)
 
 
 def mask_token(token: str | None) -> str | None:
@@ -24,51 +32,36 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _derive_keys(secret_key: str) -> tuple[bytes, bytes]:
-    enc_key = hashlib.sha256(f"fyers-token-enc:{secret_key}".encode("utf-8")).digest()
-    mac_key = hashlib.sha256(f"fyers-token-mac:{secret_key}".encode("utf-8")).digest()
-    return enc_key, mac_key
-
-
-def _keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
-    blocks: list[bytes] = []
-    counter = 0
-    while sum(len(b) for b in blocks) < length:
-        blocks.append(hashlib.sha256(enc_key + nonce + counter.to_bytes(4, "big")).digest())
-        counter += 1
-    return b"".join(blocks)[:length]
+def _resolve_fernet(settings: Settings | None = None) -> Fernet:
+    s = settings or get_settings()
+    raw_key = s.FYERS_TOKEN_ENCRYPTION_KEY.strip()
+    if raw_key in _INSECURE_DEFAULTS or len(raw_key) < 32 or raw_key == s.SECRET_KEY:
+        raise ValueError(
+            "INSECURE_OR_MISSING_FYERS_TOKEN_ENCRYPTION_KEY: Set a dedicated >=32-char FYERS_TOKEN_ENCRYPTION_KEY."
+        )
+    try:
+        return Fernet(raw_key.encode("ascii"))
+    except Exception:
+        derived = base64.urlsafe_b64encode(hashlib.sha256(raw_key.encode("utf-8")).digest())
+        return Fernet(derived)
 
 
 def encrypt_token(token: str, settings: Settings | None = None) -> str:
-    s = settings or get_settings()
-    enc_key, mac_key = _derive_keys(s.SECRET_KEY)
-    nonce = secrets.token_bytes(16)
-    pt = token.encode("utf-8")
-    ks = _keystream(enc_key, nonce, len(pt))
-    ct = bytes(a ^ b for a, b in zip(pt, ks))
-    tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
-    return "v1:" + ":".join(
-        base64.urlsafe_b64encode(part).decode("ascii") for part in (nonce, ct, tag)
-    )
+    fernet = _resolve_fernet(settings)
+    ct = fernet.encrypt(token.encode("utf-8")).decode("ascii")
+    return f"v2:{ct}"
 
 
 def decrypt_token(blob: str | None, settings: Settings | None = None) -> str | None:
     if not blob:
         return None
-    parts = blob.split(":")
-    if len(parts) != 4 or parts[0] != "v1":
-        raise ValueError("INVALID_ENCRYPTED_TOKEN_FORMAT")
-    s = settings or get_settings()
-    enc_key, mac_key = _derive_keys(s.SECRET_KEY)
-    nonce = base64.urlsafe_b64decode(parts[1])
-    ct = base64.urlsafe_b64decode(parts[2])
-    tag = base64.urlsafe_b64decode(parts[3])
-    expected_tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
-    if not hmac.compare_digest(tag, expected_tag):
-        raise ValueError("ENCRYPTED_TOKEN_INTEGRITY_FAILED")
-    ks = _keystream(enc_key, nonce, len(ct))
-    pt = bytes(a ^ b for a, b in zip(ct, ks))
-    return pt.decode("utf-8")
+    if not blob.startswith("v2:"):
+        raise ValueError("UNSUPPORTED_OR_LEGACY_TOKEN_FORMAT")
+    fernet = _resolve_fernet(settings)
+    try:
+        return fernet.decrypt(blob[3:].encode("ascii")).decode("utf-8")
+    except InvalidToken as exc:
+        raise ValueError("ENCRYPTED_TOKEN_INTEGRITY_FAILED") from exc
 
 
 def _extract_jwt_expiry(token: str) -> datetime | None:
@@ -142,26 +135,38 @@ def store_authenticated_token(
     settings: Settings | None = None,
 ) -> BrokerTokenSession:
     s = settings or get_settings()
-    sess = db.execute(
-        select(BrokerTokenSession).where(BrokerTokenSession.state_nonce == state_nonce).limit(1)
-    ).scalar_one_or_none()
     now = datetime.now(timezone.utc)
-    if sess is None:
-        sess = BrokerTokenSession(provider="fyers", state_nonce=state_nonce)
-        db.add(sess)
     jwt_exp = _extract_jwt_expiry(access_token)
-    sess.status = "AUTHENTICATED"
-    sess.token_hash = hash_token(access_token)
-    sess.encrypted_token = encrypt_token(access_token, settings=s)
-    sess.access_token_masked = mask_token(access_token)
-    sess.plan_tier = plan_tier
-    sess.permissions_json = {"market_data_read_only": True, "order_execution": False}
-    sess.expires_at = expires_at or jwt_exp or (now + timedelta(hours=ttl_hours))
-    sess.last_error = None
-    sess.revoked_at = None
+    enc_blob = encrypt_token(access_token, settings=s)
+    exp_at = expires_at or jwt_exp or (now + timedelta(hours=ttl_hours))
+
+    # Atomic conditional transition: only CONSUMING -> AUTHENTICATED succeeds.
+    # If disconnect_fyers revoked the session while auth-code exchange was in flight,
+    # this updates 0 rows and refuses to reactivate the revoked session.
+    updated_id = db.execute(
+        update(BrokerTokenSession)
+        .where(
+            BrokerTokenSession.state_nonce == state_nonce,
+            BrokerTokenSession.status == "CONSUMING",
+        )
+        .values(
+            status="AUTHENTICATED",
+            token_hash=hash_token(access_token),
+            encrypted_token=enc_blob,
+            access_token_masked=mask_token(access_token),
+            plan_tier=plan_tier,
+            permissions_json={"market_data_read_only": True, "order_execution": False},
+            expires_at=exp_at,
+            last_error=None,
+            revoked_at=None,
+        )
+        .returning(BrokerTokenSession.id)
+    ).scalar_one_or_none()
+    if updated_id is None:
+        db.rollback()
+        raise ValueError("SESSION_REVOKED_DURING_AUTH")
     db.commit()
-    db.refresh(sess)
-    return sess
+    return db.execute(select(BrokerTokenSession).where(BrokerTokenSession.id == updated_id)).scalar_one()
 
 
 def revoke_active_sessions(db: Session, provider: str = "fyers") -> int:

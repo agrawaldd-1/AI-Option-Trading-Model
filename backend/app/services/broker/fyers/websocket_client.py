@@ -98,6 +98,15 @@ class ReadOnlyFyersWSClient:
         self._queue.append(raw_tick)
         return True
 
+    def decode_and_enqueue(self, raw_message: str | bytes | dict[str, Any]) -> bool:
+        """Decode raw FYERS WebSocket payload using FyersWebSocketManager and enqueue it."""
+        normalized = FyersWebSocketManager.normalize_tick(raw_message)
+        if normalized.get("s") == "ok" or normalized.get("type") == "sub_ack":
+            self.record_subscription_ack(normalized)
+            return True
+        self.record_heartbeat()
+        return self.enqueue_tick(normalized)
+
     def pop_tick(self) -> dict[str, Any] | None:
         if not self._queue:
             return None

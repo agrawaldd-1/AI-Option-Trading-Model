@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.models.live_data import BrokerTokenSession, LiveFeedHealth, LiveIngestionJob
 from app.services.broker.fyers.token_manager import (
+    _resolve_fernet,
     get_active_access_token,
     get_active_token_session,
     has_revoked_latest_session,
@@ -68,6 +69,7 @@ def exchange_fyers_auth_code(
     s = settings or get_settings()
     if not s.FYERS_CLIENT_ID or not s.FYERS_SECRET_KEY:
         raise ValueError("FYERS_CLIENT_ID and FYERS_SECRET_KEY are required.")
+    _resolve_fernet(s)
     now = datetime.now(timezone.utc)
     consumed_id = db.execute(
         update(BrokerTokenSession)

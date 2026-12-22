@@ -1,24 +1,60 @@
 import logging
+import re
 import sys
+
+_REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(auth_code=)[^&\s\"']+"), r"\1[REDACTED]"),
+    (re.compile(r"(state=)[^&\s\"']+"), r"\1[REDACTED]"),
+    (re.compile(r"(access_token[\"']?\s*[:=]\s*[\"']?)[^\"'\s,}]+"), r"\1[REDACTED]"),
+    (re.compile(r"(appIdHash[\"']?\s*[:=]\s*[\"']?)[^\"'\s,}]+"), r"\1[REDACTED]"),
+    (re.compile(r"(Authorization[\"']?\s*[:=]\s*[\"']?)[^\"'\r\n]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"(X-Risk-Auth-Token[\"']?\s*[:=]\s*[\"']?)[^\"'\r\n]+", re.IGNORECASE), r"\1[REDACTED]"),
+)
+
+
+def redact_sensitive_text(text: str) -> str:
+    out = text
+    for pat, repl in _REDACT_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
+
+
+class SensitiveDataRedactionFilter(logging.Filter):
+    """Redact OAuth codes, states, tokens, and secrets from log records."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+        except Exception:
+            msg = str(record.msg)
+        redacted = redact_sensitive_text(msg)
+        if redacted != msg:
+            record.msg = redacted
+            record.args = ()
+        return True
 
 
 def setup_logging(log_level: str = "INFO") -> None:
-    """Configure standard Python logging with consistent formatting."""
+    """Configure standard Python logging with consistent formatting and secret redaction."""
     level = getattr(logging, log_level.upper(), logging.INFO)
     formatter = logging.Formatter(
         fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
+    redact_filter = SensitiveDataRedactionFilter()
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(formatter)
+    handler.addFilter(redact_filter)
 
     root_logger = logging.getLogger()
     root_logger.setLevel(level)
     root_logger.handlers.clear()
     root_logger.addHandler(handler)
 
-    # Keep noisy third-party loggers reasonable
+    for logger_name in ("uvicorn.access", "httpx"):
+        lg = logging.getLogger(logger_name)
+        lg.addFilter(redact_filter)
     logging.getLogger("uvicorn.access").setLevel(logging.INFO)
     logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
 

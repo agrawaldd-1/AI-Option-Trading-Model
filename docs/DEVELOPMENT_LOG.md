@@ -389,3 +389,14 @@
   - Actual provider fetch & DB persistence for historical catch-up sync, gap detection/recovery (`RECOVERED` vs `UNRECOVERABLE`), and resumable expired-options ingestion (`MarketCandle`, never `OptionQuote`)
   - Functional live feature/strategy/shadow-ML pipeline (`ONLINE_LIVE_FEATURES_V1`, `ONLINE_LIVE_STRATEGY_V1`, frozen `full_99_baseline_control_binary_lr_906a5473` / `11d5.1.0`, fail-closed on stale/incomplete data)
   - Updated `FYERS_SETUP_GUIDE.md` with exact env vars (`FYERS_CLIENT_ID`, `FYERS_SECRET_KEY`, `FYERS_REDIRECT_URI`) and `/api/v1/broker/auth/callback`
+
+
+## Phase 14.1.1 — Targeted Correctness & Security Patch
+- **Base Commit**: `b1538c4e959284cea9b23b86aa47d21a991ec114`
+- **Database Migration**: `20261223_0017_phase14_1_1_candle_availability.py` (`market_candles.available_at`)
+- **Fixed**:
+  - Corrected Docker host port (`8001:8000`) redirect URI in `.env.example` and `FYERS_SETUP_GUIDE.md`, plus minimal real OAuth/REST smoke-test procedure
+  - Replaced custom token encryption with `cryptography.fernet.Fernet` + dedicated `FYERS_TOKEN_ENCRYPTION_KEY` validation, added log redaction filter (`SensitiveDataRedactionFilter`), and added atomic `CONSUMING -> AUTHENTICATED` transition to prevent disconnect/auth-code race
+  - Connected `FyersWebSocketManager.normalize_tick` directly to `ReadOnlyFyersWSClient.decode_and_enqueue` and wired real `reconnect_and_resubscribe`, gap recording/recovery, token expiry, and stale heartbeat handling into `_async_stream`
+  - Fixed `aggregate_higher_timeframes_from_5m` to require complete consecutive 5m constituent bars (`15m`: 3 bars, `1h`: 12 bars or 3 bars for `15:15–15:30` IST partial bar, `1d`: 75 bars), added `finalize_session_end`, and persisted `available_at` in `MarketCandle`
+  - Implemented causal live feature calculation (`ONLINE_LIVE_FEATURES_V1`), isolated `StrategyDecisionLedger` persistence (`ONLINE_LIVE_STRATEGY_V1`), and shadow ML inference integration
