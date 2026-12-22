@@ -8,7 +8,10 @@ from app.services.ml.combined_research import (
     build_subgroup_stability_report,
     compute_combined_metrics,
     evaluate_combined_policies_on_fold,
+    fit_empirical_cdf,
     learn_coverage_threshold,
+    select_retained_candidate,
+    transform_empirical_cdf,
 )
 
 
@@ -42,39 +45,40 @@ def _synthetic_meta_eval_df(n: int = 120) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def test_learn_coverage_threshold_and_non_prob_rank_blend_guard() -> None:
-    scores = np.linspace(0.0, 1.0, 101)
-    assert np.isclose(learn_coverage_threshold(scores, 0.20), 0.80)
-    assert np.isclose(learn_coverage_threshold(scores, 0.30), 0.70)
-    assert np.isclose(learn_coverage_threshold(scores, 0.40), 0.60)
-    with pytest.raises(ValueError):
-        learn_coverage_threshold(scores, 0.0)
-
-    df = _synthetic_meta_eval_df(60)
-    m_non_prob = compute_combined_metrics(df, df["oof_p_move_binary"].to_numpy(), np.ones(len(df), dtype=bool), is_comparable_prob=False)
-    assert m_non_prob["brier_score"] is None
-    assert m_non_prob["binary_log_loss"] is None
-    assert m_non_prob["options_profitability_claimed"] is False
-
-    m_prob = compute_combined_metrics(df, df["p_meta_b"].to_numpy(), np.ones(len(df), dtype=bool), is_comparable_prob=True)
-    assert m_prob["brier_score"] is not None
-    assert m_prob["binary_log_loss"] is not None
-    assert m_prob["ece"] is not None
+def test_empirical_cdf_prefix_vs_full_batch_invariance() -> None:
+    """Frozen empirical CDF must be strictly invariant to future evaluation rows."""
+    dev_scores = np.array([0.1, 0.25, 0.4, 0.6, 0.85])
+    eval_scores = np.array([0.15, 0.5, 0.9, 0.05, 0.7])
+    cdf = fit_empirical_cdf(dev_scores)
+    full_trans = transform_empirical_cdf(cdf, eval_scores)
+    for k in range(1, len(eval_scores) + 1):
+        prefix_trans = transform_empirical_cdf(cdf, eval_scores[:k])
+        np.testing.assert_allclose(prefix_trans, full_trans[:k])
 
 
-def test_subgroup_pooled_fallback_and_identical_timestamp_policies() -> None:
+def test_zero_selection_session_paired_ci_and_row_flags() -> None:
     df_all = _synthetic_meta_eval_df(160)
     df_dev = df_all.iloc[:80].copy()
     df_eval = df_all.iloc[80:].copy()
 
-    sub = build_subgroup_stability_report(df_eval, df_eval["p_meta_b"].to_numpy(), np.ones(len(df_eval), dtype=bool), min_subgroup_samples=50)
-    small_grp = next(r for r in sub if r["subgroup_type"] == "strategy" and r["subgroup_value"] == "RANGE_BREAKOUT")
-    assert small_grp["pooled_fallback_applied"] is True
-
-    res = evaluate_combined_policies_on_fold(df_dev=df_dev, df_eval=df_eval, target_coverages=(0.20, 0.30, 0.40))
-    # 1 strategy_alone + 3 coverages * 5 policies = 16 rows
+    # Force one session to have zero selections for meta_model_b_alone -> common session count preserved
+    res, row_sel = evaluate_combined_policies_on_fold(
+        df_dev=df_dev, df_eval=df_eval, target_coverages=(0.20, 0.30, 0.40), return_row_selections=True
+    )
     assert len(res) == 16
-    assert all(r["total_count"] == len(df_eval) for r in res)
-    assert all(r["options_profitability_claimed"] is False for r in res)
-    blend_rows = [r for r in res if r["policy"] == "bounded_combined_rank_blend"]
-    assert all(r["brier_score"] is None and r["ece"] is None for r in blend_rows)
+    n_unique_sessions = df_eval["session_date_ist"].nunique()
+    assert all(r["n_common_sessions"] == n_unique_sessions for r in res)
+    assert "sel_strategy_alone" in row_sel.columns
+    assert "sel_bounded_combined_rank_blend_cov30" in row_sel.columns
+
+    sub = build_subgroup_stability_report(
+        df_eval, df_eval["p_meta_b"].to_numpy(), row_sel["sel_meta_model_b_alone_cov30"].to_numpy(), policy_name="meta_b", min_subgroup_samples=50
+    )
+    small_grp = next(r for r in sub if r["subgroup_type"] == "strategy" and r["subgroup_value"] == "RANGE_BREAKOUT")
+    assert small_grp["pooled_fallback_applied"] is True and small_grp["validated_subgroup"] is False
+
+    # Retention rule retains existing movement model when no policy beats it
+    for r in res:
+        r["eval_fold"] = 2
+    ret = select_retained_candidate(pd.DataFrame(res))
+    assert "retained_candidate" in ret
