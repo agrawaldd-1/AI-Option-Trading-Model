@@ -21,8 +21,10 @@ from app.models.ml import (
 from app.services.ml.configuration import load_ml_config
 from app.services.ml.datasets.builder import build_and_export_ml_dataset
 from app.services.ml.feature_registry import build_feature_registry
+from app.services.ml.frozen_policy import check_independent_holdout_readiness, load_frozen_research_policy
 from app.services.ml.inference import (
     build_latest_point_in_time_feature_vector,
+    evaluate_frozen_research_decision,
     predict_research_probabilities,
 )
 from app.services.ml.monitoring import get_latest_monitoring_status
@@ -92,6 +94,8 @@ def get_ml_status(db: Session = Depends(get_db)) -> dict[str, Any]:
         if approved
         else None
     )
+    frozen_policy = load_frozen_research_policy()
+    holdout_readiness = check_independent_holdout_readiness(db, frozen_policy)
     return {
         "ml_pipeline_version": cfg.version,
         "dataset_version": cfg.dataset_version,
@@ -103,7 +107,15 @@ def get_ml_status(db: Session = Depends(get_db)) -> dict[str, Any]:
         "models_registered": model_count,
         "research_candidates_count": research_cand_count,
         "production_approved": False,
-        "holdout_status": "INDEPENDENT_HOLDOUT_PENDING",
+        "holdout_status": holdout_readiness["holdout_status"],
+        "holdout_readiness": holdout_readiness,
+        "frozen_policy": {
+            "policy_version": frozen_policy["policy_version"],
+            "model_uid": frozen_policy["primary_candidate"]["model_uid"],
+            "raw_artifact_checksum": frozen_policy["primary_candidate"]["raw_artifact_checksum"],
+            "calibrated_artifact_checksum": frozen_policy["primary_candidate"]["calibrated_artifact_checksum"],
+            "operating_point": frozen_policy["operating_point"],
+        },
         "parity_11c2": parity_eval.metrics_json if parity_eval else None,
         "oof_strategy_11c2": oof_eval.metrics_json if oof_eval else None,
         "live_trading_enabled": False,
@@ -355,3 +367,37 @@ def trigger_ml_inference_replay(horizon_minutes: int = 15, db: Session = Depends
 @router.get("/monitoring")
 def get_ml_monitoring(db: Session = Depends(get_db)) -> dict[str, Any]:
     return get_latest_monitoring_status(db)
+
+
+class FrozenResearchDecisionRequest(BaseModel):
+    decision_timestamp: datetime | None = None
+    available_at: datetime | None = None
+    inference_time: datetime | None = None
+    strategy_direction: str = "NO_TRADE"
+    feature_vector: dict[str, Any] | None = None
+
+
+@router.get("/research-decision/latest")
+def get_latest_frozen_research_decision(
+    strategy_direction: str = Query(default="NO_TRADE"),
+    horizon_minutes: int = Query(default=15),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    dec_ts, av_ts, f_vec = build_latest_point_in_time_feature_vector(db, horizon_minutes=horizon_minutes)
+    return evaluate_frozen_research_decision(
+        decision_timestamp=dec_ts,
+        available_at=av_ts,
+        feature_vector=f_vec,
+        strategy_direction=strategy_direction,
+    )
+
+
+@router.post("/research-decision/evaluate")
+def evaluate_frozen_research_decision_endpoint(req: FrozenResearchDecisionRequest) -> dict[str, Any]:
+    return evaluate_frozen_research_decision(
+        decision_timestamp=req.decision_timestamp,
+        available_at=req.available_at,
+        inference_time=req.inference_time,
+        feature_vector=req.feature_vector,
+        strategy_direction=req.strategy_direction,
+    )

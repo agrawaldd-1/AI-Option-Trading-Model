@@ -336,3 +336,152 @@ def predict_research_probabilities(
         "holdout_status": "INDEPENDENT_HOLDOUT_PENDING",
         "rejection_reasons": [],
     }
+
+
+def evaluate_frozen_research_decision(
+    *,
+    decision_timestamp: datetime | None,
+    available_at: datetime | None,
+    feature_vector: dict[str, Any] | None,
+    strategy_direction: str = "NO_TRADE",
+    inference_time: datetime | None = None,
+    max_staleness_minutes: int = 10,
+    policy_path: Path | None = None,
+) -> dict[str, Any]:
+    """
+    Auditable Phase 11D.5 frozen research decision entrypoint.
+    - Preserves explicit distinction between raw_movement_score (binary_movement_pipeline.joblib)
+      and calibrated_movement_probability (binary_movement_calibrator_sigmoid.joblib).
+    - Applies the frozen 30% operating threshold strictly to raw_movement_score.
+    - Rejects incomplete, stale, future-available, non-finite, or schema-incompatible inputs.
+    - Never authorizes live execution or interprets movement probability as directional/win probability.
+    """
+    from app.services.ml.frozen_policy import load_frozen_research_policy, verify_frozen_policy_artifacts
+
+    policy = load_frozen_research_policy(policy_path)
+    cand = policy["primary_candidate"]
+    op = policy["operating_point"]
+    threshold = float(op["threshold_value"])
+
+    def _reject(reasons: list[str], feat_avail: str = "UNAVAILABLE") -> dict[str, Any]:
+        return {
+            "decision": "REJECTED",
+            "strategy_direction": strategy_direction,
+            "policy_version": policy["policy_version"],
+            "model_uid": cand["model_uid"],
+            "raw_artifact_checksum": cand["raw_artifact_checksum"],
+            "calibrated_artifact_checksum": cand["calibrated_artifact_checksum"],
+            "feature_schema_checksum": cand["feature_schema_checksum"],
+            "decision_timestamp": decision_timestamp.isoformat() if decision_timestamp else None,
+            "available_at": available_at.isoformat() if available_at else None,
+            "feature_availability": feat_avail,
+            "raw_movement_score": None,
+            "calibrated_movement_probability": None,
+            "threshold_value": threshold,
+            "threshold_score_type": op["score_type"],
+            "rejection_reasons": reasons,
+            "interpretation_notice": "Movement score/probability is not directional accuracy and not an options win probability.",
+            "research_only": True,
+            "production_approved": False,
+            "execution_authorized": False,
+            "live_trading_enabled": False,
+            "holdout_status": policy["holdout_status"],
+        }
+
+    ok_art, art_reasons = verify_frozen_policy_artifacts(policy)
+    if not ok_art:
+        return _reject(art_reasons)
+
+    if strategy_direction not in ("BUY_CE", "BUY_PE", "NO_TRADE"):
+        return _reject([f"INVALID_STRATEGY_DIRECTION:{strategy_direction}"])
+
+    if decision_timestamp is None or available_at is None:
+        return _reject(["MISSING_TIMESTAMPS"])
+
+    candle_close_time = decision_timestamp + timedelta(minutes=5)
+    eval_time = inference_time if inference_time is not None else available_at
+    if eval_time < candle_close_time or available_at < candle_close_time:
+        return _reject(["PREDICTION_BEFORE_CANDLE_CLOSE"], feat_avail="PRE_CANDLE_CLOSE")
+    if available_at > eval_time:
+        return _reject(["LOOKAHEAD_AVAILABILITY_VIOLATION"], feat_avail="FUTURE_AVAILABLE")
+    if (eval_time - available_at) > timedelta(minutes=max_staleness_minutes):
+        return _reject(["STALE_FEATURE_VECTOR"], feat_avail="STALE")
+    if not feature_vector:
+        return _reject(["MISSING_POINT_IN_TIME_FEATURES"], feat_avail="MISSING")
+
+    canon_cols = json.loads(Path(cand["feature_schema_path"]).read_text(encoding="utf-8")).get("feature_list")
+    if not isinstance(canon_cols, list) or len(canon_cols) != int(cand["n_features"]):
+        return _reject(["INVALID_CANONICAL_SCHEMA"])
+
+    missing_cols = [c for c in canon_cols if c not in feature_vector]
+    if missing_cols:
+        return _reject([f"MISSING_CANONICAL_FEATURES:{len(missing_cols)}"], feat_avail="INCOMPLETE")
+
+    ordered_vals: dict[str, float] = {}
+    non_finite_cols: list[str] = []
+    for c in canon_cols:
+        v = feature_vector[c]
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            non_finite_cols.append(c)
+            continue
+        if not math.isfinite(fv):
+            non_finite_cols.append(c)
+            continue
+        ordered_vals[c] = fv
+    if non_finite_cols:
+        return _reject([f"NON_FINITE_FEATURES:{len(non_finite_cols)}"], feat_avail="NON_FINITE")
+
+    X_df = pd.DataFrame([ordered_vals], columns=canon_cols)
+    try:
+        raw_est = load_portable_artifact(Path(cand["raw_artifact_path"]))
+        cal_est = load_portable_artifact(Path(cand["calibrated_artifact_path"]))
+        raw_probs = raw_est.predict_proba(X_df)
+        cal_probs = cal_est.predict_proba(X_df)
+    except Exception as exc:
+        return _reject([f"ARTIFACT_LOAD_OR_PREDICT_ERROR:{type(exc).__name__}"], feat_avail="AVAILABLE")
+
+    ok_raw, err_raw = validate_probability_array(raw_probs, estimator=raw_est)
+    if not ok_raw:
+        return _reject([f"RAW_{err_raw}"], feat_avail="AVAILABLE")
+    ok_cal, err_cal = validate_probability_array(cal_probs, estimator=cal_est)
+    if not ok_cal:
+        return _reject([f"CALIBRATED_{err_cal}"], feat_avail="AVAILABLE")
+
+    raw_score = float(np.asarray(raw_probs, dtype=float)[0][1])
+    cal_prob = float(np.asarray(cal_probs, dtype=float)[0][1])
+
+    rej: list[str] = []
+    if strategy_direction == "NO_TRADE":
+        decision = "NO_TRADE"
+        rej.append("STRATEGY_NO_TRADE")
+    elif raw_score >= threshold:
+        decision = "ALLOW_RESEARCH_SIGNAL"
+    else:
+        decision = "FILTERED_OUT"
+        rej.append("RAW_MOVEMENT_SCORE_BELOW_THRESHOLD")
+
+    return {
+        "decision": decision,
+        "strategy_direction": strategy_direction,
+        "policy_version": policy["policy_version"],
+        "model_uid": cand["model_uid"],
+        "raw_artifact_checksum": cand["raw_artifact_checksum"],
+        "calibrated_artifact_checksum": cand["calibrated_artifact_checksum"],
+        "feature_schema_checksum": cand["feature_schema_checksum"],
+        "decision_timestamp": decision_timestamp.isoformat(),
+        "available_at": available_at.isoformat(),
+        "feature_availability": "AVAILABLE",
+        "raw_movement_score": round(raw_score, 6),
+        "calibrated_movement_probability": round(cal_prob, 6),
+        "threshold_value": threshold,
+        "threshold_score_type": op["score_type"],
+        "rejection_reasons": rej,
+        "interpretation_notice": "Movement score/probability is not directional accuracy and not an options win probability.",
+        "research_only": True,
+        "production_approved": False,
+        "execution_authorized": False,
+        "live_trading_enabled": False,
+        "holdout_status": policy["holdout_status"],
+    }

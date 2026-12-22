@@ -1,0 +1,80 @@
+{
+  "policy_version": "11d5.1.0",
+  "status": "RESEARCH_ONLY",
+  "production_approved": false,
+  "execution_authorized": false,
+  "live_trading_enabled": false,
+  "fyers_deferred": true,
+  "holdout_status": "INDEPENDENT_HOLDOUT_PENDING",
+  "primary_candidate": {
+    "model_uid": "full_99_baseline_control_binary_lr_906a5473",
+    "candidate_name": "full_99_baseline_control",
+    "model_family": "LOGISTIC_REGRESSION",
+    "horizon_name": "15m",
+    "research_profile": "SPOT_RESEARCH_BASELINE",
+    "n_features": 99,
+    "raw_artifact_path": "/models/ml_artifacts/bundle_cb12b16225ff/full_99_baseline_control/binary_movement_pipeline.joblib",
+    "raw_artifact_checksum": "acc2c97787e0fcb4c6ac51481745dab3fb12e630e6c83d65aeac7e39ac598bd1",
+    "calibrated_artifact_path": "/models/ml_artifacts/bundle_cb12b16225ff/full_99_baseline_control/binary_movement_calibrator_sigmoid.joblib",
+    "calibrated_artifact_checksum": "906a5473700e41daa1c9054a249745fa02a9273cb18874a7286ac02f226a23d3",
+    "feature_schema_path": "/models/ml_artifacts/bundle_cb12b16225ff/full_99_baseline_control/feature_schema.json",
+    "feature_schema_checksum": "e61c5a5e5b529675c072d6fdf38d76faaa808457c29372021d9b0b4a54c96a21",
+    "dataset_uid": "dataset_v1.1.1_15m_spot_directional_737715a001",
+    "meta_dataset_version": "meta_dataset_v1.0.1",
+    "research_results_zip_sha256": "371a9f4bf2aafb718fb1e198385d1036b339ceae9e89faba52cb71f8d63cb433",
+    "library_versions": {
+      "python": "3.13.18",
+      "numpy": "2.4.6",
+      "pandas": "2.2.3",
+      "scikit_learn": "1.6.1",
+      "joblib": "1.6.0"
+    }
+  },
+  "preserved_challengers": [
+    "full_99_baseline_control_multiclass_sum_17c51c5c",
+    "compact_48_sector_enriched_binary_lr_666f6810",
+    "compact_48_sector_enriched_multiclass_sum_a760c7de",
+    "challenger_148_all_enriched_binary_lr_894dbdc5",
+    "challenger_148_all_enriched_multiclass_sum_aed29846",
+    "meta_model_a",
+    "meta_model_b",
+    "meta_model_c",
+    "meta_model_d"
+  ],
+  "operating_point": {
+    "target_coverage": 0.30,
+    "score_type": "RAW_MOVEMENT_SCORE",
+    "artifact_used": "binary_movement_pipeline.joblib",
+    "threshold_value": 0.35357199572141323,
+    "quantile": 0.70,
+    "calibrated_threshold_reused": false,
+    "threshold_provenance": {
+      "model_train_start": "2022-01-11T06:40:00+00:00",
+      "model_train_end": "2024-12-04T09:40:00+00:00",
+      "scoring_split": "meta_dataset_v1.0.1/validation.parquet",
+      "scoring_period_start": "2024-12-05T04:35:00+00:00",
+      "scoring_period_end": "2025-08-21T09:05:00+00:00",
+      "n_development_rows": 2193,
+      "fitted_before_scoring_period": true,
+      "holdout_inspected": false
+    }
+  },
+  "independent_holdout_protocol": {
+    "cutoff_date_ist": "2026-11-09",
+    "min_required_sessions": 60,
+    "holdout_status": "INDEPENDENT_HOLDOUT_PENDING",
+    "tune_on_holdout_allowed": false,
+    "acceptance_criteria": {
+      "min_eligible_sessions": 60,
+      "require_positive_paired_opp_return_diff_vs_strategy_alone": true,
+      "require_movement_precision_lift_over_strategy_alone": true,
+      "require_zero_leakage_violations": true,
+      "max_missing_or_rejected_feature_rate": 0.05
+    },
+    "limitations": [
+      "Movement score/probability is not directional accuracy and not an options win probability.",
+      "Spot direction-adjusted returns do not prove options contract profitability.",
+      "Live intraday options chain, bid-ask spread, and FYERS feed remain deferred."
+    ]
+  }
+}
