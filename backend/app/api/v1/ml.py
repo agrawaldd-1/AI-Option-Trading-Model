@@ -15,6 +15,7 @@ from app.models.ml import (
     MLExperiment,
     MLFeatureDefinition,
     MLModelEvaluation,
+    MLResearchDecisionLog,
     ModelPrediction,
     ModelVersion,
 )
@@ -26,6 +27,7 @@ from app.services.ml.inference import (
     build_latest_point_in_time_feature_vector,
     evaluate_frozen_research_decision,
     predict_research_probabilities,
+    run_authoritative_frozen_decision,
 )
 from app.services.ml.monitoring import get_latest_monitoring_status
 
@@ -373,22 +375,40 @@ class FrozenResearchDecisionRequest(BaseModel):
     decision_timestamp: datetime | None = None
     available_at: datetime | None = None
     inference_time: datetime | None = None
+    horizon_minutes: int = 15
     strategy_direction: str = "NO_TRADE"
     feature_vector: dict[str, Any] | None = None
 
 
+class FrozenReplayRequest(BaseModel):
+    as_of_timestamp: datetime
+    horizon_minutes: int = 15
+
+
 @router.get("/research-decision/latest")
 def get_latest_frozen_research_decision(
-    strategy_direction: str = Query(default="NO_TRADE"),
     horizon_minutes: int = Query(default=15),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    dec_ts, av_ts, f_vec = build_latest_point_in_time_feature_vector(db, horizon_minutes=horizon_minutes)
-    return evaluate_frozen_research_decision(
-        decision_timestamp=dec_ts,
-        available_at=av_ts,
-        feature_vector=f_vec,
-        strategy_direction=strategy_direction,
+    return run_authoritative_frozen_decision(
+        db,
+        mode="LATEST",
+        horizon_minutes=horizon_minutes,
+        persist_audit=True,
+    )
+
+
+@router.post("/research-decision/replay")
+def replay_frozen_research_decision(
+    req: FrozenReplayRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return run_authoritative_frozen_decision(
+        db,
+        mode="HISTORICAL_REPLAY",
+        as_of_timestamp=req.as_of_timestamp,
+        horizon_minutes=req.horizon_minutes,
+        persist_audit=True,
     )
 
 
@@ -398,6 +418,45 @@ def evaluate_frozen_research_decision_endpoint(req: FrozenResearchDecisionReques
         decision_timestamp=req.decision_timestamp,
         available_at=req.available_at,
         inference_time=req.inference_time,
+        horizon_minutes=req.horizon_minutes,
         feature_vector=req.feature_vector,
         strategy_direction=req.strategy_direction,
+        authoritative=False,
+        mode="DIAGNOSTIC",
     )
+
+
+@router.get("/research-decision/logs")
+def list_frozen_research_decision_logs(
+    limit: int = Query(default=50, ge=1, le=500),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    rows = list(
+        db.execute(select(MLResearchDecisionLog).order_by(MLResearchDecisionLog.id.desc()).limit(limit))
+        .scalars()
+        .all()
+    )
+    return {
+        "count": len(rows),
+        "items": [
+            {
+                "id": int(r.id),
+                "mode": r.mode,
+                "as_of_timestamp": r.as_of_timestamp.isoformat(),
+                "inference_timestamp": r.inference_timestamp.isoformat(),
+                "decision_timestamp": r.decision_timestamp.isoformat() if r.decision_timestamp else None,
+                "model_uid": r.model_uid,
+                "policy_version": r.policy_version,
+                "horizon_minutes": r.horizon_minutes,
+                "raw_movement_score": r.raw_movement_score,
+                "calibrated_movement_probability": r.calibrated_movement_probability,
+                "threshold_value": r.threshold_value,
+                "strategy_direction": r.strategy_direction,
+                "strategy_name": r.strategy_name,
+                "decision": r.decision,
+                "rejection_reasons": r.rejection_reasons_json,
+                "execution_authorized": r.execution_authorized,
+            }
+            for r in rows
+        ],
+    }

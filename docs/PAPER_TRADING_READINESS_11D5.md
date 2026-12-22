@@ -37,3 +37,12 @@
 - **Feature & Score Drift Detection:** `compute_score_and_feature_drift` (`backend/app/services/ml/monitoring/__init__.py`) computes Population Stability Index (PSI) and mean shift against the frozen development baseline (`WARN` at `PSI >= 0.10`, `ALERT` at `PSI >= 0.25`).
 - **Model-Version Tracking & Rollback:** `configs/frozen_research_policy_11d5.json` pins exact SHA-256 checksums; `rollback_target = "STRATEGY_ONLY_NO_ML_FILTER"` disables ML filtering cleanly without altering Phase 10.3 strategy evaluation.
 - **Phase 12 Interface Contract (Deferred Until Approval):** Downstream risk management, options backtesting, and simulated paper execution consume `evaluate_frozen_research_decision` outputs (`decision`, `strategy_direction`, `raw_movement_score`, `threshold_value`, `execution_authorized=false`) alongside Phase 8.1 options chain & contract selection, without assuming options win probability or enabling live orders.
+
+## 6. Risk Management Engine Interface Contract (Pre-Phase 12)
+- **Authoritative Input Endpoints:**
+  - `GET /api/v1/ml/research-decision/latest` — server-UTC latest-market frozen decision (`STALE_FEATURE_VECTOR` fail-closed when latest candle exceeds `10m` staleness).
+  - `POST /api/v1/ml/research-decision/replay` — causal historical replay requiring explicit `as_of_timestamp`.
+  - `POST /api/v1/ml/research-decision/evaluate` — **diagnostic-only** (`diagnostic_only: true`, `authoritative: false`, not persisted to `ml_research_decision_logs`).
+- **Audit Persistence:** Authoritative calls log idempotently to `ml_research_decision_logs` (`mode`, `as_of_timestamp`, `inference_timestamp`, `model_uid`, `policy_version`, `raw_movement_score`, `calibrated_movement_probability`, `threshold_value`, `strategy_direction`, `strategy_name`, `decision`, `rejection_reasons_json`, `feature_provenance_json`).
+- **Operational Honesty:** `logging_operational = true`; `rollback_operational = false` until automated filter bypass is wired and verified in Phase 12+.
+- **Risk Engine Consumption Rules:** Downstream risk management must check `decision == "ALLOW_RESEARCH_SIGNAL"`, `authoritative is True`, `execution_authorized is False` (for research/paper mode), and independently enforce capital, daily loss, max-positions, spread, and contract-eligibility gates before any simulated paper trade.

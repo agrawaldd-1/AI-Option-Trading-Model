@@ -207,3 +207,37 @@ class MLComputationJob(Base):
     error_details: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MLResearchDecisionLog(Base):
+    __tablename__ = "ml_research_decision_logs"
+    __table_args__ = (
+        UniqueConstraint(
+            "mode",
+            "model_uid",
+            "policy_version",
+            "as_of_timestamp",
+            name="uq_ml_res_dec_audit",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    mode: Mapped[str] = mapped_column(String(24), nullable=False)
+    as_of_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    inference_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decision_timestamp: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    model_uid: Mapped[str] = mapped_column(String(64), nullable=False)
+    model_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    policy_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    horizon_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    raw_movement_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    calibrated_movement_probability: Mapped[float | None] = mapped_column(Float, nullable=True)
+    threshold_value: Mapped[float] = mapped_column(Float, nullable=False)
+    strategy_direction: Mapped[str] = mapped_column(String(24), nullable=False)
+    strategy_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    decision: Mapped[str] = mapped_column(String(32), nullable=False)
+    rejection_reasons_json: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    feature_provenance_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    execution_authorized: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

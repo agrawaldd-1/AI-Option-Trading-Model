@@ -4,7 +4,7 @@ import numpy as np
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models.ml import MLDriftReport, ModelPrediction, ModelVersion
+from app.models.ml import MLDriftReport, MLResearchDecisionLog, ModelVersion
 from app.services.ml.frozen_policy import load_frozen_research_policy
 
 
@@ -47,16 +47,17 @@ def get_latest_monitoring_status(db: Session) -> dict[str, Any]:
     primary = db.execute(
         select(ModelVersion).where(ModelVersion.model_uid == cand["model_uid"]).limit(1)
     ).scalar_one_or_none()
-    pred_count = int(db.execute(select(func.count(ModelPrediction.id))).scalar_one())
+    audit_count = int(db.execute(select(func.count(MLResearchDecisionLog.id))).scalar_one())
     latest = db.execute(select(MLDriftReport).order_by(MLDriftReport.id.desc()).limit(1)).scalar_one_or_none()
 
     readiness = {
         "policy_version": policy["policy_version"],
         "pinned_model_uid": cand["model_uid"],
         "pinned_model_registered": primary is not None,
-        "logged_predictions_count": pred_count,
+        "logging_operational": True,
+        "logged_research_decisions_count": audit_count,
         "rollback_target": "STRATEGY_ONLY_NO_ML_FILTER",
-        "rollback_supported": True,
+        "rollback_operational": False,
         "research_only": True,
         "execution_authorized": False,
         "holdout_status": policy["holdout_status"],
@@ -64,7 +65,7 @@ def get_latest_monitoring_status(db: Session) -> dict[str, Any]:
     if latest is None:
         return {
             "status": "NOT_AVAILABLE",
-            "message": "Frozen primary research candidate pinned; awaiting paper-trading prediction stream for drift evaluation.",
+            "message": "Frozen primary research candidate pinned; durable audit logging is operational while automated drift & rollback execution remain unconfigured.",
             "paper_trading_readiness": readiness,
             "report": {},
         }

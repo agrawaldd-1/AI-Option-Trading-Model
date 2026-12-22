@@ -345,16 +345,22 @@ def evaluate_frozen_research_decision(
     feature_vector: dict[str, Any] | None,
     strategy_direction: str = "NO_TRADE",
     inference_time: datetime | None = None,
+    horizon_minutes: int = 15,
     max_staleness_minutes: int = 10,
     policy_path: Path | None = None,
+    authoritative: bool = False,
+    mode: str = "DIAGNOSTIC",
+    strategy_name: str | None = None,
+    feature_provenance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Auditable Phase 11D.5 frozen research decision entrypoint.
+    - Pins horizon_minutes == 15, model_uid, policy_version, and 99-feature schema.
     - Preserves explicit distinction between raw_movement_score (binary_movement_pipeline.joblib)
       and calibrated_movement_probability (binary_movement_calibrator_sigmoid.joblib).
     - Applies the frozen 30% operating threshold strictly to raw_movement_score.
     - Rejects incomplete, stale, future-available, non-finite, or schema-incompatible inputs.
-    - Never authorizes live execution or interprets movement probability as directional/win probability.
+    - Marks arbitrary client inputs as diagnostic_only=True, authoritative=False.
     """
     from app.services.ml.frozen_policy import load_frozen_research_policy, verify_frozen_policy_artifacts
 
@@ -362,18 +368,33 @@ def evaluate_frozen_research_decision(
     cand = policy["primary_candidate"]
     op = policy["operating_point"]
     threshold = float(op["threshold_value"])
+    pinned_horizon = int(cand.get("horizon_minutes", 15))
+    eval_ts_out = inference_time if inference_time is not None else available_at
+    prov_out = feature_provenance or {
+        "source": "CLIENT_DIAGNOSTIC" if not authoritative else "POINT_IN_TIME_DB",
+        "dataset_uid": cand.get("dataset_uid"),
+        "feature_schema_checksum": cand.get("feature_schema_checksum"),
+    }
 
     def _reject(reasons: list[str], feat_avail: str = "UNAVAILABLE") -> dict[str, Any]:
         return {
             "decision": "REJECTED",
+            "mode": mode,
+            "authoritative": authoritative,
+            "diagnostic_only": not authoritative,
             "strategy_direction": strategy_direction,
+            "strategy_name": strategy_name,
             "policy_version": policy["policy_version"],
             "model_uid": cand["model_uid"],
+            "model_version": policy["policy_version"],
+            "horizon_minutes": horizon_minutes,
             "raw_artifact_checksum": cand["raw_artifact_checksum"],
             "calibrated_artifact_checksum": cand["calibrated_artifact_checksum"],
             "feature_schema_checksum": cand["feature_schema_checksum"],
+            "feature_provenance": prov_out,
             "decision_timestamp": decision_timestamp.isoformat() if decision_timestamp else None,
             "available_at": available_at.isoformat() if available_at else None,
+            "inference_timestamp": eval_ts_out.isoformat() if eval_ts_out else None,
             "feature_availability": feat_avail,
             "raw_movement_score": None,
             "calibrated_movement_probability": None,
@@ -387,6 +408,9 @@ def evaluate_frozen_research_decision(
             "live_trading_enabled": False,
             "holdout_status": policy["holdout_status"],
         }
+
+    if horizon_minutes != pinned_horizon:
+        return _reject([f"UNSUPPORTED_FROZEN_HORIZON:{horizon_minutes}"])
 
     ok_art, art_reasons = verify_frozen_policy_artifacts(policy)
     if not ok_art:
@@ -464,14 +488,22 @@ def evaluate_frozen_research_decision(
 
     return {
         "decision": decision,
+        "mode": mode,
+        "authoritative": authoritative,
+        "diagnostic_only": not authoritative,
         "strategy_direction": strategy_direction,
+        "strategy_name": strategy_name,
         "policy_version": policy["policy_version"],
         "model_uid": cand["model_uid"],
+        "model_version": policy["policy_version"],
+        "horizon_minutes": horizon_minutes,
         "raw_artifact_checksum": cand["raw_artifact_checksum"],
         "calibrated_artifact_checksum": cand["calibrated_artifact_checksum"],
         "feature_schema_checksum": cand["feature_schema_checksum"],
+        "feature_provenance": prov_out,
         "decision_timestamp": decision_timestamp.isoformat(),
         "available_at": available_at.isoformat(),
+        "inference_timestamp": eval_ts_out.isoformat() if eval_ts_out else None,
         "feature_availability": "AVAILABLE",
         "raw_movement_score": round(raw_score, 6),
         "calibrated_movement_probability": round(cal_prob, 6),
@@ -485,3 +517,175 @@ def evaluate_frozen_research_decision(
         "live_trading_enabled": False,
         "holdout_status": policy["holdout_status"],
     }
+
+
+def run_authoritative_frozen_decision(
+    db: Session,
+    *,
+    mode: str,
+    as_of_timestamp: datetime | None = None,
+    horizon_minutes: int = 15,
+    persist_audit: bool = True,
+    policy_path: Path | None = None,
+) -> dict[str, Any]:
+    """
+    Authoritative frozen research decision entrypoint:
+      - LATEST: uses actual server UTC clock (rejects stale candles/features).
+      - HISTORICAL_REPLAY: requires explicit causal as_of_timestamp.
+    Pulls strategy direction and feature provenance exclusively from DB
+    (StrategyDecisionLedger + assemble_point_in_time_dataset) and writes
+    durable, idempotent audit records to ml_research_decision_logs.
+    """
+    from datetime import timezone as _tz
+
+    from app.models.ml import MLResearchDecisionLog
+    from app.models.strategies import StrategyDecisionLedger
+    from app.services.ml.frozen_policy import load_frozen_research_policy
+
+    if mode not in ("LATEST", "HISTORICAL_REPLAY"):
+        raise ValueError(f"Unsupported authoritative mode: {mode}")
+
+    policy = load_frozen_research_policy(policy_path)
+    cand = policy["primary_candidate"]
+    if mode == "LATEST":
+        eval_time = datetime.now(_tz.utc)
+    else:
+        if as_of_timestamp is None:
+            return evaluate_frozen_research_decision(
+                decision_timestamp=None,
+                available_at=None,
+                feature_vector=None,
+                strategy_direction="NO_TRADE",
+                inference_time=None,
+                horizon_minutes=horizon_minutes,
+                policy_path=policy_path,
+                authoritative=True,
+                mode=mode,
+            )
+        eval_time = as_of_timestamp if as_of_timestamp.tzinfo else as_of_timestamp.replace(tzinfo=_tz.utc)
+
+    inst = db.execute(select(Instrument).where(Instrument.symbol == "NSE:NIFTY50-INDEX").limit(1)).scalar_one_or_none()
+    candle_ts: datetime | None = None
+    if inst is not None:
+        cutoff_candle_start = eval_time - timedelta(minutes=5) if mode == "HISTORICAL_REPLAY" else eval_time
+        candle_ts = db.execute(
+            select(MarketCandle.timestamp)
+            .where(
+                MarketCandle.instrument_id == inst.id,
+                MarketCandle.timeframe == "5m",
+                MarketCandle.quality_status == "VALID",
+                MarketCandle.timestamp <= cutoff_candle_start,
+            )
+            .order_by(MarketCandle.timestamp.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+
+    dec_ts: datetime | None = None
+    av_ts: datetime | None = None
+    feat_vec: dict[str, Any] | None = None
+    strat_dir = "NO_TRADE"
+    strat_name: str | None = None
+    prov: dict[str, Any] = {
+        "source": "POINT_IN_TIME_DB",
+        "dataset_uid": cand.get("dataset_uid"),
+        "feature_version": cand.get("feature_version", "1.0.1"),
+        "strategy_profile": cand.get("research_profile", "SPOT_RESEARCH_BASELINE"),
+        "strategy_version": cand.get("strategy_version", "1.0.3"),
+        "strategy_dataset_version": cand.get("strategy_dataset_version", "pg_strat_41fa91b6913b"),
+        "ledger_matched": False,
+    }
+
+    if candle_ts is not None:
+        cfg = load_ml_config()
+        horizon = next((h for h in cfg.forecast_horizons if h.name == f"{horizon_minutes}m"), cfg.forecast_horizons[0])
+        df, _ = assemble_point_in_time_dataset(
+            db=db,
+            config=cfg,
+            research_profile=cand.get("research_profile", "SPOT_RESEARCH_BASELINE"),
+            horizon=horizon,
+            target_timestamps={candle_ts},
+        )
+        if not df.empty:
+            row = df.iloc[-1]
+            meta_cols = {"decision_timestamp", "available_at", "max_source_available_at", "session_date_ist", "spot_close"}
+            feat_vec = {c: (None if pd.isna(row[c]) else float(row[c])) for c in df.columns if c not in meta_cols}
+            dec_ts = row["decision_timestamp"].to_pydatetime()
+            av_ts = row["available_at"].to_pydatetime()
+            prov["max_source_available_at"] = (
+                row["max_source_available_at"].isoformat() if pd.notna(row.get("max_source_available_at")) else None
+            )
+        else:
+            dec_ts = candle_ts
+            av_ts = candle_ts + timedelta(minutes=5)
+
+        led = db.execute(
+            select(StrategyDecisionLedger)
+            .where(
+                StrategyDecisionLedger.underlying == "NSE:NIFTY50-INDEX",
+                StrategyDecisionLedger.timeframe == "5m",
+                StrategyDecisionLedger.research_profile == cand.get("research_profile", "SPOT_RESEARCH_BASELINE"),
+                StrategyDecisionLedger.strategy_version == cand.get("strategy_version", "1.0.3"),
+                StrategyDecisionLedger.dataset_version == cand.get("strategy_dataset_version", "pg_strat_41fa91b6913b"),
+                StrategyDecisionLedger.decision_timestamp == candle_ts,
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if led is not None:
+            strat_dir = str(led.decision)
+            strat_name = str(led.strategy_name)
+            prov["ledger_matched"] = True
+            prov["source_episode_key"] = led.source_episode_key
+
+    res = evaluate_frozen_research_decision(
+        decision_timestamp=dec_ts,
+        available_at=av_ts,
+        feature_vector=feat_vec,
+        strategy_direction=strat_dir,
+        inference_time=eval_time,
+        horizon_minutes=horizon_minutes,
+        policy_path=policy_path,
+        authoritative=True,
+        mode=mode,
+        strategy_name=strat_name,
+        feature_provenance=prov,
+    )
+
+    if persist_audit:
+        existing = db.execute(
+            select(MLResearchDecisionLog).where(
+                MLResearchDecisionLog.mode == mode,
+                MLResearchDecisionLog.model_uid == cand["model_uid"],
+                MLResearchDecisionLog.policy_version == policy["policy_version"],
+                MLResearchDecisionLog.as_of_timestamp == eval_time,
+            )
+        ).scalar_one_or_none()
+        if existing is None:
+            existing = MLResearchDecisionLog(
+                mode=mode,
+                as_of_timestamp=eval_time,
+                inference_timestamp=eval_time,
+                decision_timestamp=dec_ts,
+                available_at=av_ts,
+                model_uid=cand["model_uid"],
+                model_version=policy["policy_version"],
+                policy_version=policy["policy_version"],
+                horizon_minutes=horizon_minutes,
+                raw_movement_score=res["raw_movement_score"],
+                calibrated_movement_probability=res["calibrated_movement_probability"],
+                threshold_value=res["threshold_value"],
+                strategy_direction=strat_dir,
+                strategy_name=strat_name,
+                decision=res["decision"],
+                rejection_reasons_json=res["rejection_reasons"],
+                feature_provenance_json=prov,
+                execution_authorized=False,
+            )
+            db.add(existing)
+            db.commit()
+            db.refresh(existing)
+        res["audit_logged"] = True
+        res["audit_log_id"] = int(existing.id)
+    else:
+        res["audit_logged"] = False
+        res["audit_log_id"] = None
+    return res

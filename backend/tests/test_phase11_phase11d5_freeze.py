@@ -169,4 +169,89 @@ def test_score_drift_detection_and_ml_status_monitoring_endpoints():
 
     m_resp = client.get("/api/v1/ml/monitoring")
     assert m_resp.status_code == 200
-    assert m_resp.json()["paper_trading_readiness"]["rollback_supported"] is True
+    assert m_resp.json()["paper_trading_readiness"]["logging_operational"] is True
+    assert m_resp.json()["paper_trading_readiness"]["rollback_operational"] is False
+
+
+def test_frozen_horizon_pinning_and_diagnostic_endpoint(tmp_path: Path):
+    pol_path, cols = _write_temp_policy_fixture(tmp_path)
+    dec_ts = datetime(2026, 11, 9, 9, 0, tzinfo=timezone.utc)
+    av_ts = dec_ts + timedelta(minutes=5)
+    fvec = {c: 0.1 for c in cols}
+
+    r_bad_h = evaluate_frozen_research_decision(
+        decision_timestamp=dec_ts,
+        available_at=av_ts,
+        feature_vector=fvec,
+        strategy_direction="BUY_CE",
+        horizon_minutes=30,
+        policy_path=pol_path,
+    )
+    assert r_bad_h["decision"] == "REJECTED"
+    assert "UNSUPPORTED_FROZEN_HORIZON:30" in r_bad_h["rejection_reasons"]
+
+    client = TestClient(app)
+    diag = client.post(
+        "/api/v1/ml/research-decision/evaluate",
+        json={
+            "decision_timestamp": dec_ts.isoformat(),
+            "available_at": av_ts.isoformat(),
+            "horizon_minutes": 15,
+            "strategy_direction": "BUY_CE",
+            "feature_vector": fvec,
+        },
+    )
+    assert diag.status_code == 200
+    d_body = diag.json()
+    assert d_body["diagnostic_only"] is True
+    assert d_body["authoritative"] is False
+    assert d_body["execution_authorized"] is False
+
+
+def test_latest_vs_replay_separation_and_idempotent_audit_logging():
+    from app.db.session import SessionLocal
+    from app.models.ml import MLResearchDecisionLog
+    from app.services.ml.inference import run_authoritative_frozen_decision
+
+    db = SessionLocal()
+    try:
+        # 1. Latest uses actual server UTC clock and rejects historical 2026-11-09 candles as stale
+        latest_res = run_authoritative_frozen_decision(db, mode="LATEST", horizon_minutes=15, persist_audit=True)
+        assert latest_res["authoritative"] is True
+        assert latest_res["diagnostic_only"] is False
+        assert latest_res["decision"] == "REJECTED"
+        assert "STALE_FEATURE_VECTOR" in latest_res["rejection_reasons"]
+        assert latest_res["audit_logged"] is True
+
+        # 2. Historical replay with explicit causal as_of_timestamp is idempotent
+        replay_ts = datetime(2026, 11, 9, 9, 55, tzinfo=timezone.utc)
+        r1 = run_authoritative_frozen_decision(
+            db, mode="HISTORICAL_REPLAY", as_of_timestamp=replay_ts, horizon_minutes=15, persist_audit=True
+        )
+        r2 = run_authoritative_frozen_decision(
+            db, mode="HISTORICAL_REPLAY", as_of_timestamp=replay_ts, horizon_minutes=15, persist_audit=True
+        )
+        assert r1["authoritative"] is True
+        assert r1["audit_logged"] is True
+        assert r1["audit_log_id"] == r2["audit_log_id"]
+        assert r1["feature_provenance"]["source"] == "POINT_IN_TIME_DB"
+
+        cnt = (
+            db.query(MLResearchDecisionLog)
+            .filter(
+                MLResearchDecisionLog.mode == "HISTORICAL_REPLAY",
+                MLResearchDecisionLog.as_of_timestamp == replay_ts,
+            )
+            .count()
+        )
+        assert cnt == 1
+    finally:
+        db.close()
+
+    client = TestClient(app)
+    m_resp = client.get("/api/v1/ml/monitoring")
+    assert m_resp.status_code == 200
+    pr = m_resp.json()["paper_trading_readiness"]
+    assert pr["logging_operational"] is True
+    assert pr["logged_research_decisions_count"] >= 1
+    assert pr["rollback_operational"] is False

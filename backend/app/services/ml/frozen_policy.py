@@ -1,11 +1,13 @@
 import hashlib
 import json
+from datetime import datetime, time, timezone
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.models.features import MarketFeature
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
 
@@ -24,7 +26,6 @@ def load_frozen_research_policy(policy_path: Path | None = None) -> dict[str, An
     """Load the frozen Phase 11D.5 research policy manifest without mutating state."""
     path = policy_path or DEFAULT_FROZEN_POLICY_PATH
     if not path.exists():
-        # Container fallback when /app is mounted at backend/
         alt = Path("/app/configs/frozen_research_policy_11d5.json")
         if alt.exists():
             path = alt
@@ -62,34 +63,78 @@ def verify_frozen_policy_artifacts(policy: dict[str, Any]) -> tuple[bool, list[s
     return len(reasons) == 0, reasons
 
 
-def check_independent_holdout_readiness(db: Session, policy: dict[str, Any]) -> dict[str, Any]:
+def check_independent_holdout_readiness(
+    db: Session,
+    policy: dict[str, Any],
+    *,
+    min_bars_per_session: int = 70,
+) -> dict[str, Any]:
     """
-    Count genuinely unseen post-2026-11-09 NIFTY 5M sessions without inspecting labels
-    or tuning any model parameter.
+    Count genuinely unseen post-2026-11-09 IST NIFTY 5M sessions that are:
+      1. Completed (reach >= 15:20 IST / 09:50 UTC and have >= min_bars_per_session bars),
+      2. Quality-validated (MarketCandle.quality_status == 'VALID'),
+      3. Covered by valid 5m MarketFeature rows (>= min_bars_per_session).
+    Never inspects holdout outcomes or labels.
     """
     proto = policy.get("independent_holdout_protocol", {})
+    cand = policy.get("primary_candidate", {})
+    feat_ver = str(cand.get("feature_version", "1.0.1"))
     min_req = int(proto.get("min_required_sessions", 60))
+
     inst = db.execute(select(Instrument).where(Instrument.symbol == "NSE:NIFTY50-INDEX").limit(1)).scalar_one_or_none()
     eligible_sessions = 0
+    candidate_sessions = 0
     if inst is not None:
-        from datetime import datetime, timezone
-
         cutoff_utc = datetime(2026, 11, 9, 18, 30, tzinfo=timezone.utc)
-        eligible_sessions = int(
-            db.execute(
-                select(func.count(func.distinct(func.date(MarketCandle.timestamp)))).where(
-                    MarketCandle.instrument_id == inst.id,
-                    MarketCandle.timeframe == "5m",
-                    MarketCandle.quality_status == "VALID",
-                    MarketCandle.timestamp > cutoff_utc,
-                )
-            ).scalar_one()
-        )
+        ist_date = func.date(func.timezone("Asia/Kolkata", MarketCandle.timestamp))
+        candle_rows = db.execute(
+            select(
+                ist_date.label("sess_date"),
+                func.count(MarketCandle.id).label("bar_cnt"),
+                func.max(MarketCandle.timestamp).label("max_ts"),
+            )
+            .where(
+                MarketCandle.instrument_id == inst.id,
+                MarketCandle.timeframe == "5m",
+                MarketCandle.quality_status == "VALID",
+                MarketCandle.timestamp > cutoff_utc,
+            )
+            .group_by(ist_date)
+        ).all()
+
+        feat_ist_date = func.date(func.timezone("Asia/Kolkata", MarketFeature.timestamp))
+        feat_rows = db.execute(
+            select(
+                feat_ist_date.label("sess_date"),
+                func.count(MarketFeature.id).label("feat_cnt"),
+            )
+            .where(
+                MarketFeature.instrument_id == inst.id,
+                MarketFeature.timeframe == "5m",
+                MarketFeature.feature_version == feat_ver,
+                MarketFeature.quality_status == "VALID",
+                MarketFeature.timestamp > cutoff_utc,
+            )
+            .group_by(feat_ist_date)
+        ).all()
+        feat_counts = {r.sess_date: int(r.feat_cnt) for r in feat_rows}
+
+        for r in candle_rows:
+            candidate_sessions += 1
+            max_ts_utc = r.max_ts.astimezone(timezone.utc) if r.max_ts.tzinfo else r.max_ts.replace(tzinfo=timezone.utc)
+            is_completed = int(r.bar_cnt) >= min_bars_per_session and max_ts_utc.time() >= time(9, 50)
+            has_features = feat_counts.get(r.sess_date, 0) >= min_bars_per_session
+            if is_completed and has_features:
+                eligible_sessions += 1
+
     return {
         "holdout_status": "READY_FOR_UNSEEN_EVALUATION" if eligible_sessions >= min_req else "INDEPENDENT_HOLDOUT_PENDING",
         "cutoff_date_ist": proto.get("cutoff_date_ist", "2026-11-09"),
         "min_required_sessions": min_req,
+        "min_bars_per_completed_session": min_bars_per_session,
+        "candidate_sessions_seen": candidate_sessions,
         "eligible_sessions_available": eligible_sessions,
+        "feature_version_checked": feat_ver,
         "tune_on_holdout_allowed": False,
         "labels_inspected": False,
     }
