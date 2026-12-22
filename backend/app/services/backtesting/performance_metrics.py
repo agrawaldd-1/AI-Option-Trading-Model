@@ -1,7 +1,29 @@
 import math
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import numpy as np
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def _compute_daily_equity_returns(equity_curve: list[dict[str, Any]], initial_capital: float) -> list[float]:
+    if not equity_curve:
+        return []
+    daily_close: dict[str, float] = {}
+    for pt in equity_curve:
+        ts = datetime.fromisoformat(str(pt["timestamp"]))
+        d_key = ts.astimezone(IST).date().isoformat()
+        daily_close[d_key] = float(pt["equity"])
+    ordered = [daily_close[k] for k in sorted(daily_close.keys())]
+    rets: list[float] = []
+    prev = initial_capital
+    for eq in ordered:
+        if prev > 0:
+            rets.append((eq - prev) / prev)
+        prev = eq
+    return rets
 
 
 def compute_performance_metrics(
@@ -10,11 +32,16 @@ def compute_performance_metrics(
     initial_capital: float,
     max_drawdown_pct: float,
     max_consecutive_losses: int,
-    min_sample_for_ratios: int = 5,
+    equity_curve: list[dict[str, Any]] | None = None,
+    unresolved_exposure_inr: float = 0.0,
+    min_daily_periods_for_ratios: int = 5,
 ) -> dict[str, Any]:
     """
-    Compute backtest performance metrics only when valid closed trades exist.
-    Never reports 0% win rate or 0 profit factor when closed_trades == 0; returns None with reason.
+    Compute backtest performance metrics:
+      - Separates realized closed-trade metrics from portfolio performance.
+      - Computes Sharpe and Sortino strictly from periodic daily portfolio returns (never trade returns).
+      - Returns None with explicit reason when closed_trades == 0 or daily periods < min_daily_periods_for_ratios.
+      - Marks incomplete valuation when unresolved trades > 0.
     """
     closed = [t for t in trades if t.get("status") == "CLOSED" and t.get("net_pnl_inr") is not None]
     unresolved = [t for t in trades if t.get("status") == "UNRESOLVED_EXIT"]
@@ -24,6 +51,8 @@ def compute_performance_metrics(
         return {
             "metrics_available": False,
             "undefined_reason": "NO_CLOSED_TRADES_AVAILABLE",
+            "incomplete_valuation": len(unresolved) > 0,
+            "unresolved_exposure_inr": round(unresolved_exposure_inr, 2),
             "closed_trades": 0,
             "unresolved_trades": len(unresolved),
             "gross_pnl_inr": None,
@@ -41,6 +70,7 @@ def compute_performance_metrics(
             "sharpe_ratio": None,
             "sortino_ratio": None,
             "calmar_ratio": None,
+            "daily_return_periods": 0,
             "total_charges_inr": None,
             "total_slippage_inr": None,
             "avg_holding_minutes": None,
@@ -71,26 +101,34 @@ def compute_performance_metrics(
     expectancy = float(net_pnls.mean())
     recovery_factor = round(net_total / (max_drawdown_pct * initial_capital), 4) if max_drawdown_pct > 0 else None
 
+    daily_rets = _compute_daily_equity_returns(equity_curve or [], initial_capital)
     sharpe: float | None = None
     sortino: float | None = None
     calmar: float | None = None
-    if n_closed >= min_sample_for_ratios:
-        rets = net_pnls / max(initial_capital, 1e-9)
-        std = float(np.std(rets, ddof=1))
+    ratio_note = "OK"
+    if len(daily_rets) >= min_daily_periods_for_ratios:
+        r_arr = np.array(daily_rets, dtype=float)
+        std = float(np.std(r_arr, ddof=1))
         if std > 0:
-            sharpe = round(float(np.mean(rets) / std * math.sqrt(252.0)), 4)
-        downside = rets[rets < 0]
+            sharpe = round(float(np.mean(r_arr) / std * math.sqrt(252.0)), 4)
+        downside = r_arr[r_arr < 0]
         if len(downside) > 1:
             d_std = float(np.std(downside, ddof=1))
             if d_std > 0:
-                sortino = round(float(np.mean(rets) / d_std * math.sqrt(252.0)), 4)
+                sortino = round(float(np.mean(r_arr) / d_std * math.sqrt(252.0)), 4)
+        ann_ret = ((1.0 + tot_ret_pct) ** (252.0 / len(daily_rets))) - 1.0 if tot_ret_pct > -1.0 else -1.0
         if max_drawdown_pct > 0:
-            calmar = round(tot_ret_pct / max_drawdown_pct, 4)
+            calmar = round(ann_ret / max_drawdown_pct, 4)
+    else:
+        ratio_note = f"INSUFFICIENT_DAILY_EQUITY_PERIODS:{len(daily_rets)}<{min_daily_periods_for_ratios}"
 
     return {
         "metrics_available": True,
-        "undefined_reason": None if n_closed >= min_sample_for_ratios else "SMALL_SAMPLE_SIZE_RATIOS_OMITTED",
-        "annualization_convention": "SQRT_252_TRADING_DAYS",
+        "incomplete_valuation": len(unresolved) > 0,
+        "unresolved_exposure_inr": round(unresolved_exposure_inr, 2),
+        "ratio_status": ratio_note,
+        "annualization_convention": "DAILY_PORTFOLIO_EQUITY_RETURNS_252_DAYS",
+        "daily_return_periods": len(daily_rets),
         "closed_trades": n_closed,
         "unresolved_trades": len(unresolved),
         "gross_pnl_inr": round(gross_total, 2),

@@ -41,6 +41,8 @@ class BacktestRun(Base):
     config_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     manifest_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     cancellation_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    processed_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_details: Mapped[str | None] = mapped_column(Text, nullable=True)
     duration_sec: Mapped[float | None] = mapped_column(Float, nullable=True)
     peak_memory_mb: Mapped[float | None] = mapped_column(Float, nullable=True)

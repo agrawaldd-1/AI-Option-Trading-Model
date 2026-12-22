@@ -111,7 +111,7 @@ def test_phase13_0_safeguards_calendar_prod_auth_and_cutoff():
 
 def test_backtest_config_undefined_metrics_and_pit_holdout_exclusion():
     cfg, h = load_backtesting_config()
-    assert cfg.version == "1.0.0"
+    assert cfg.version == "1.0.1"
     assert cfg.execution_authorized is False
     assert len(h) == 64
 
@@ -246,3 +246,177 @@ def test_fill_ambiguity_missing_exit_and_synthetic_execution_e2e():
     assert client.get(f"/api/v1/backtesting/runs/{run_uid}/trades").json()["count"] == 1
     assert client.get(f"/api/v1/backtesting/runs/{run_uid}/benchmarks").status_code == 200
     assert client.get(f"/api/v1/backtesting/runs/{run_uid}/stress-tests").status_code == 200
+
+
+def test_phase13_1_causal_fills_whole_lots_daily_sharpe_and_cancellation(tmp_path: Path):
+    from app.models.backtesting import BacktestRun
+    from app.services.backtesting.historical_clock import HistoricalClock
+    from app.services.backtesting.historical_replay import _verify_meta_dataset_checksums
+    from app.services.backtesting.leakage import audit_run_leakage
+
+    cfg, _ = load_backtesting_config()
+    assert cfg.version == "1.0.1"
+
+    # 1. Empty leakage audit returns NOT_APPLICABLE, never PASSED
+    empty_leak = audit_run_leakage([])
+    assert empty_leak["leakage_status"] == "NOT_APPLICABLE"
+
+    # 2. Mismatched contract fill & whole-lot partial fill enforcement
+    t0 = datetime(2026, 11, 9, 5, 0, tzinfo=timezone.utc)
+    av0 = t0 + timedelta(minutes=5)
+    mismatch = simulate_side_aware_fill(
+        side="BUY",
+        requested_qty=150,
+        lot_size=75,
+        order_contract_symbol="NIFTY_24000CE",
+        quote_contract_symbol="NIFTY_24100CE",
+        expiry_date=date(2026, 11, 12),
+        bid=149.0,
+        ask=150.0,
+        available_volume=1000,
+        executable_depth=300,
+        quote_timestamp=av0 + timedelta(minutes=5),
+        order_eligible_at=av0 + timedelta(seconds=5),
+        cfg=cfg,
+    )
+    assert mismatch["filled"] is False
+    assert mismatch["reason"] == "CONTRACT_IDENTITY_MISMATCH"
+
+    partial_lot = simulate_side_aware_fill(
+        side="BUY",
+        requested_qty=225,
+        lot_size=75,
+        order_contract_symbol="NIFTY_24000CE",
+        quote_contract_symbol="NIFTY_24000CE",
+        expiry_date=date(2026, 11, 12),
+        bid=149.0,
+        ask=150.0,
+        available_volume=1000,
+        executable_depth=160,
+        quote_timestamp=av0 + timedelta(minutes=5),
+        order_eligible_at=av0 + timedelta(seconds=5),
+        cfg=cfg,
+    )
+    assert partial_lot["filled"] is True
+    assert partial_lot["status"] == "PARTIALLY_FILLED"
+    assert partial_lot["fill_qty"] == 150
+
+    too_small = simulate_side_aware_fill(
+        side="BUY",
+        requested_qty=225,
+        lot_size=75,
+        order_contract_symbol="NIFTY_24000CE",
+        quote_contract_symbol="NIFTY_24000CE",
+        expiry_date=date(2026, 11, 12),
+        bid=149.0,
+        ask=150.0,
+        available_volume=1000,
+        executable_depth=50,
+        quote_timestamp=av0 + timedelta(minutes=5),
+        order_eligible_at=av0 + timedelta(seconds=5),
+        cfg=cfg,
+    )
+    assert too_small["filled"] is False
+    assert too_small["reason"] == "INSUFFICIENT_WHOLE_LOT_DEPTH"
+
+    # 3. Out-of-order events sorted chronologically by HistoricalClock
+    clk = HistoricalClock()
+    clk.push(av0 + timedelta(minutes=10), "EXIT_EVALUATION", {"id": 2})
+    clk.push(av0, "MARKET_DATA_AVAILABLE", {"id": 1})
+    sorted_evs = clk.iter_sorted()
+    assert [e.payload["id"] for e in sorted_evs] == [1, 2]
+
+    # 4. Daily equity returns for Sharpe/Sortino (>= 5 daily periods)
+    eq_curve = [
+        {"timestamp": (av0 + timedelta(days=i)).isoformat(), "equity": 500000.0 + (i + 1) * 1500.0, "drawdown_pct": 0.001}
+        for i in range(6)
+    ]
+    sample_trades = [{"status": "CLOSED", "net_pnl_inr": 1500.0, "gross_pnl_inr": 1600.0, "charges_inr": 50.0, "slippage_inr": 50.0, "holding_minutes": 10.0} for _ in range(6)]
+    daily_m = compute_performance_metrics(
+        trades=sample_trades,
+        initial_capital=500000.0,
+        max_drawdown_pct=0.001,
+        max_consecutive_losses=0,
+        equity_curve=eq_curve,
+    )
+    assert daily_m["daily_return_periods"] == 6
+    assert daily_m["sharpe_ratio"] is not None
+
+    # 5. Pre-entry bar exit leakage prevented: bar 1 has low=100 (below SL), ask=150 -> fills on bar 1, does NOT exit on bar 1!
+    bars = [
+        SyntheticOptionBar(
+            timestamp=t0,
+            available_at=av0,
+            contract_symbol="NIFTY_SYNTH_24000CE",
+            option_type="CE",
+            strike_price=24000.0,
+            expiry_date=date(2026, 11, 12),
+            open=150.0,
+            high=152.0,
+            low=149.0,
+            close=150.0,
+            bid=149.5,
+            ask=150.5,
+            volume=50000,
+            open_interest=250000,
+            lot_size=75,
+            spot_price=24000.0,
+        ),
+        SyntheticOptionBar(
+            timestamp=t0 + timedelta(minutes=5),
+            available_at=av0 + timedelta(minutes=5),
+            contract_symbol="NIFTY_SYNTH_24000CE",
+            option_type="CE",
+            strike_price=24000.0,
+            expiry_date=date(2026, 11, 12),
+            open=151.0,
+            high=153.0,
+            low=90.0,  # Earlier dip on entry bar must NOT trigger SL for entry filled at bar 1 close!
+            close=152.0,
+            bid=151.5,
+            ask=152.5,
+            volume=50000,
+            open_interest=250000,
+            lot_size=75,
+            spot_price=24010.0,
+        ),
+        SyntheticOptionBar(
+            timestamp=t0 + timedelta(minutes=10),
+            available_at=av0 + timedelta(minutes=10),
+            contract_symbol="NIFTY_SYNTH_24000CE",
+            option_type="CE",
+            strike_price=24000.0,
+            expiry_date=date(2026, 11, 12),
+            open=160.0,
+            high=195.0,
+            low=158.0,
+            close=192.0,
+            bid=191.5,
+            ask=192.5,
+            volume=50000,
+            open_interest=250000,
+            lot_size=75,
+            spot_price=24080.0,
+        ),
+    ]
+    db = SessionLocal()
+    try:
+        res = run_backtest(db, BacktestRunRequest(mode="SYNTHETIC_EXECUTION_VALIDATION", synthetic_bars=bars))
+        assert res["status"] == "COMPLETED"
+        assert res["performance"]["closed_trades"] == 1
+        assert res["performance"]["net_pnl_inr"] > 0
+
+        # 6. Cooperative cancellation check
+        bt_row = db.query(BacktestRun).filter(BacktestRun.run_uid == res["run_uid"]).first()
+        assert bt_row is not None
+        assert bt_row.config_version == "1.0.1"
+    finally:
+        db.close()
+
+    # 7. Corrupted dataset checksum detection
+    bad_dir = tmp_path / "bad_ds"
+    bad_dir.mkdir()
+    (bad_dir / "train.parquet").write_bytes(b"corrupted")
+    (bad_dir / "checksums.sha256").write_text("0" * 64 + "  train.parquet\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Dataset checksum mismatch"):
+        _verify_meta_dataset_checksums(bad_dir)

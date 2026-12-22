@@ -38,6 +38,8 @@ class SyntheticOptionBar(BaseModel):
     ask: float = Field(gt=0)
     volume: int = Field(ge=0)
     open_interest: int = Field(ge=0)
+    executable_bid_size: int | None = None
+    executable_ask_size: int | None = None
     lot_size: int = Field(gt=0)
     lot_size_verified: bool = True
     spot_price: float = Field(gt=0)

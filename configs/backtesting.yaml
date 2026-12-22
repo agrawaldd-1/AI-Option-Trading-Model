@@ -1,4 +1,4 @@
-version: "1.0.0"
+version: "1.0.1"
 simulated_research_only: true
 live_trading_enabled: false
 execution_authorized: false

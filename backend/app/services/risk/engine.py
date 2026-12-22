@@ -142,6 +142,7 @@ def evaluate_risk_decision(
     persist: bool = True,
     cfg_override: RiskConfig | None = None,
     cfg_hash_override: str | None = None,
+    account_override: RiskCapitalAccount | None = None,
 ) -> dict[str, Any]:
     """
     Deterministic, fail-closed Phase 12.1 Risk Management & Capital Protection Engine.
@@ -153,7 +154,9 @@ def evaluate_risk_decision(
     is_replay = req.mode == "HISTORICAL_REPLAY"
     is_diagnostic = req.mode == "SYNTHETIC_DIAGNOSTIC"
 
-    if is_replay:
+    if account_override is not None:
+        acct = account_override
+    elif is_replay:
         # Historical replay must not depend on current operational account P&L or kill switch.
         init_cap = float(cfg.capital.initial_simulated_capital)
         acct = RiskCapitalAccount(

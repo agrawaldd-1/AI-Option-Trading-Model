@@ -8,31 +8,30 @@ def run_synthetic_stress_scenarios(
     base_slippage_inr: float,
 ) -> list[dict[str, Any]]:
     """
-    Deterministic hypothetical stress scenarios (clearly marked synthetic/hypothetical).
+    Clearly label arithmetic cost sensitivity separately from simulated execution stress tests.
+    Never represents arithmetic P&L deductions as simulated delayed fills or wider spreads.
     """
     if base_net_pnl_inr is None:
         return [
             {
                 "scenario_name": "MISSING_EXECUTION_DATA",
-                "hypothetical": True,
+                "category": "ARITHMETIC_COST_SENSITIVITY_ONLY",
+                "is_simulated_execution": False,
                 "status": "NOT_APPLICABLE_INSUFFICIENT_DATA",
                 "stressed_net_pnl_inr": None,
             }
         ]
     return [
         {
-            "scenario_name": "HIGHER_SLIPPAGE_2X",
-            "hypothetical": True,
+            "scenario_name": "ARITHMETIC_SLIPPAGE_2X_SENSITIVITY",
+            "category": "ARITHMETIC_COST_SENSITIVITY_ONLY",
+            "is_simulated_execution": False,
             "stressed_net_pnl_inr": round(base_net_pnl_inr - base_slippage_inr, 2),
         },
         {
-            "scenario_name": "WIDER_SPREAD_2X",
-            "hypothetical": True,
-            "stressed_net_pnl_inr": round(base_net_pnl_inr - (base_slippage_inr * 1.5), 2),
-        },
-        {
-            "scenario_name": "DELAYED_FILL_AND_GAP",
-            "hypothetical": True,
-            "stressed_net_pnl_inr": round(base_net_pnl_inr - (base_slippage_inr * 2.0) - (base_charges_inr * 0.1), 2),
+            "scenario_name": "ARITHMETIC_CHARGES_1_5X_SENSITIVITY",
+            "category": "ARITHMETIC_COST_SENSITIVITY_ONLY",
+            "is_simulated_execution": False,
+            "stressed_net_pnl_inr": round(base_net_pnl_inr - (base_charges_inr * 0.5), 2),
         },
     ]
