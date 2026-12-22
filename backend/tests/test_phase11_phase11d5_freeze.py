@@ -208,28 +208,48 @@ def test_frozen_horizon_pinning_and_diagnostic_endpoint(tmp_path: Path):
     assert d_body["execution_authorized"] is False
 
 
-def test_latest_vs_replay_separation_and_idempotent_audit_logging():
+def test_latest_vs_replay_separation_and_idempotent_audit_logging(tmp_path: Path):
     from app.db.session import SessionLocal
     from app.models.ml import MLResearchDecisionLog
     from app.services.ml.inference import run_authoritative_frozen_decision
 
+    real_art = Path("/models/ml_artifacts/bundle_cb12b16225ff/full_99_baseline_control/binary_movement_pipeline.joblib")
+    pol_path: Path | None = None
+    if not real_art.exists():
+        pol_path, _ = _write_temp_policy_fixture(tmp_path)
+
     db = SessionLocal()
     try:
-        # 1. Latest uses actual server UTC clock and rejects historical 2026-11-09 candles as stale
-        latest_res = run_authoritative_frozen_decision(db, mode="LATEST", horizon_minutes=15, persist_audit=True)
+        # 1. Latest uses actual server UTC clock and fails closed (STALE_FEATURE_VECTOR with DB data, MISSING_TIMESTAMPS in empty CI DB)
+        latest_res = run_authoritative_frozen_decision(
+            db, mode="LATEST", horizon_minutes=15, persist_audit=True, policy_path=pol_path
+        )
         assert latest_res["authoritative"] is True
         assert latest_res["diagnostic_only"] is False
         assert latest_res["decision"] == "REJECTED"
-        assert "STALE_FEATURE_VECTOR" in latest_res["rejection_reasons"]
+        if real_art.exists():
+            assert "STALE_FEATURE_VECTOR" in latest_res["rejection_reasons"]
+        else:
+            assert "MISSING_TIMESTAMPS" in latest_res["rejection_reasons"]
         assert latest_res["audit_logged"] is True
 
         # 2. Historical replay with explicit causal as_of_timestamp is idempotent
         replay_ts = datetime(2026, 11, 9, 9, 55, tzinfo=timezone.utc)
         r1 = run_authoritative_frozen_decision(
-            db, mode="HISTORICAL_REPLAY", as_of_timestamp=replay_ts, horizon_minutes=15, persist_audit=True
+            db,
+            mode="HISTORICAL_REPLAY",
+            as_of_timestamp=replay_ts,
+            horizon_minutes=15,
+            persist_audit=True,
+            policy_path=pol_path,
         )
         r2 = run_authoritative_frozen_decision(
-            db, mode="HISTORICAL_REPLAY", as_of_timestamp=replay_ts, horizon_minutes=15, persist_audit=True
+            db,
+            mode="HISTORICAL_REPLAY",
+            as_of_timestamp=replay_ts,
+            horizon_minutes=15,
+            persist_audit=True,
+            policy_path=pol_path,
         )
         assert r1["authoritative"] is True
         assert r1["audit_logged"] is True
