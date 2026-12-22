@@ -328,3 +328,8 @@
 - Deduplicated feature schemas preserving canonical ordering (`A=23`, `B=126`, `C=24`, `D=178`) and added train-only constant/missing/non-finite feature audits.
 - Exported `source_episode_key` in `strategy_decision_ledger_v1.0.3.parquet`, pinned `dataset_v1.1.1_15m_spot_directional_737715a001`, verified source checksums, rejected conflicting duplicates, and enforced episode separation, causal timestamp/label-boundary checks, and computed (non-hardcoded) quality/leakage verdicts.
 - Exported immutable `meta_dataset_v1.0.1` (`train=8,903`, `validation=2,193`, `calibration=1,451`; preserving `meta_dataset_v1.0.0`), updated `notebooks/nifty_options_ai_strategy_meta_learning.ipynb` (fair Fold 3 OOF comparison + separate calibration for A/B/D without fabricating Model C calibration), and rebuilt `nifty_ml_strategy_meta_colab_bundle.zip` (`10.21 MB`, SHA-256 `a30230f73dc0feb8b8695f1865ae84102d370b5367f55f0d427f81a4d21eb824`).
+
+## Phase 11D.3 & 11D.4 — Strategy/Regime Optimization & Combined ML Research
+- Created `backend/app/services/ml/combined_research.py` (`learn_coverage_threshold`, `compute_combined_metrics`, `build_subgroup_stability_report`, `evaluate_combined_policies_on_fold`) with paired session-block 95% CIs, subgroup pooled fallback (`min_subgroup_samples=100`), and non-probability rank-blend guards.
+- Created `notebooks/nifty_options_ai_combined_11d3_11d4.ipynb` for reproducible Colab evaluation across `20%`/`30%`/`40%` target coverages, subgroup stability, and `nifty_ml_11d3_11d4_research_results.zip` export.
+- Added `backend/tests/test_phase11_phase11d3_11d4_combined.py` and `docs/ML_COMBINED_RESEARCH_11D3_11D4.md`, and updated `docs/MODEL_CARD.md`.
