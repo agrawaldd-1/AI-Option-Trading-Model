@@ -913,7 +913,86 @@ def test_persist_completed_candle_returning_and_indiavix_alias():
         db.close()
 
 
-def test_e2e_live_pipeline_warmup_late_availability_prefix_invariance_and_missing_inputs():
+def _write_ci_frozen_policy_fixture(tmp_path):
+    import hashlib
+    import joblib
+    import numpy as np
+    import pandas as pd
+    from sklearn.calibration import CalibratedClassifierCV
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+    from app.services.live_data.shadow_inference import (
+        EXPECTED_POLICY_VERSION,
+        EXPECTED_PRIMARY_CANDIDATE_UID,
+        EXPECTED_THRESHOLD,
+    )
+    from app.services.ml.configuration import load_ml_config
+    from app.services.ml.feature_registry import build_feature_registry
+
+    cfg = load_ml_config()
+    reg = build_feature_registry(
+        include_derivatives=False,
+        include_directional=False,
+        schema_version=cfg.feature_schema_version,
+    )
+    cols = [f.feature_name for f in reg]
+    assert len(cols) == 99
+
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame(rng.normal(size=(120, 99)), columns=cols)
+    y = (X[cols[0]] + rng.normal(scale=0.5, size=120) > 0).astype(int)
+
+    raw_pipe = Pipeline([("scaler", StandardScaler()), ("lr", LogisticRegression(max_iter=200))])
+    raw_pipe.fit(X, y)
+    cal_pipe = CalibratedClassifierCV(raw_pipe, method="sigmoid", cv=3)
+    cal_pipe.fit(X, y)
+
+    raw_path = tmp_path / "binary_movement_pipeline.joblib"
+    cal_path = tmp_path / "binary_movement_calibrator_sigmoid.joblib"
+    schema_path = tmp_path / "feature_schema.json"
+    joblib.dump(raw_pipe, raw_path)
+    joblib.dump(cal_pipe, cal_path)
+    schema_path.write_text(json.dumps({"feature_list": cols}), encoding="utf-8")
+
+    def _sha256(p):
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    policy = {
+        "policy_version": EXPECTED_POLICY_VERSION,
+        "status": "RESEARCH_ONLY",
+        "production_approved": False,
+        "execution_authorized": False,
+        "live_trading_enabled": False,
+        "fyers_deferred": True,
+        "holdout_status": "INDEPENDENT_HOLDOUT_PENDING",
+        "primary_candidate": {
+            "model_uid": EXPECTED_PRIMARY_CANDIDATE_UID,
+            "n_features": 99,
+            "raw_artifact_path": str(raw_path),
+            "raw_artifact_checksum": _sha256(raw_path),
+            "calibrated_artifact_path": str(cal_path),
+            "calibrated_artifact_checksum": _sha256(cal_path),
+            "feature_schema_path": str(schema_path),
+            "feature_schema_checksum": _sha256(schema_path),
+        },
+        "operating_point": {
+            "target_coverage": 0.30,
+            "score_type": "RAW_MOVEMENT_SCORE",
+            "threshold_value": EXPECTED_THRESHOLD,
+            "calibrated_threshold_reused": False,
+            "threshold_provenance": {
+                "fitted_before_scoring_period": True,
+                "holdout_inspected": False,
+            },
+        },
+    }
+    pol_path = tmp_path / "frozen_research_policy_11d5.json"
+    pol_path.write_text(json.dumps(policy), encoding="utf-8")
+    return pol_path
+
+
+def test_e2e_live_pipeline_warmup_late_availability_prefix_invariance_and_missing_inputs(tmp_path, monkeypatch):
     import math
     from zoneinfo import ZoneInfo
     from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -942,6 +1021,12 @@ def test_e2e_live_pipeline_warmup_late_availability_prefix_invariance_and_missin
         initialize_live_upstream_warmup,
         run_upstream_analysis_for_completed_candle,
     )
+    from app.services.ml import frozen_policy as frozen_policy_mod
+
+    art_ok, _ = frozen_policy_mod.verify_frozen_policy_artifacts(frozen_policy_mod.load_frozen_research_policy())
+    if not art_ok:
+        pol_path = _write_ci_frozen_policy_fixture(tmp_path)
+        monkeypatch.setattr(frozen_policy_mod, "DEFAULT_FROZEN_POLICY_PATH", pol_path)
 
     IST = ZoneInfo("Asia/Kolkata")
     db = TestSessionLocal()
