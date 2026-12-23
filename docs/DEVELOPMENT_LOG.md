@@ -420,3 +420,17 @@
   - Added mid-interval guard (`PARTIAL_MID_INTERVAL`) and independent O/H/L/C/V historical reconciliation in `candle_aggregator.py`
   - Fixed `check_historical_execution_data_readiness` in `data_loader.py` to require `>= 80%` session coverage and causal entry/exit quote timestamps before `READY_FOR_HISTORICAL_BACKTEST`, restoring strict assertion in `test_phase13_backtesting.py`
   - Verified live operational worker (`live_9cd3eff1e590`) during market hours: `STREAMING` with 329 events and 126 persisted `OptionQuote` rows, followed by clean `DISCONNECTED` shutdown
+
+
+## Phase 14.4 — Causal Live Strategy and Frozen ML Inference Parity
+- **Base Commit**: `22bb9a3c0d2eb340b843bc45e700d4c615f9ffa7`
+- **Implemented**:
+  - Removed operational DB fallback in `test_phase14_fyers_live.py` (`ISOLATED_TEST_DB_REQUIRED`), added `reset_acknowledgements()` on WS reconnect, and ensured `available_at` includes `finalized_at`
+  - Replaced placeholder live feature/strategy logic with canonical 99-feature `assemble_point_in_time_dataset` (`ONLINE_LIVE_FEATURES_V1`, true `EMA21`, fail-closed on missing required/stale/future inputs) and original `SPOT_RESEARCH_BASELINE v1.0.3` 9-strategy engine (`ONLINE_LIVE_STRATEGY_V1`)
+  - Connected frozen ML shadow inference (`full_99_baseline_control_binary_lr_906a5473`, `11d5.1.0`, `RAW_MOVEMENT_SCORE` threshold `0.35357199572141323`) to `ONLINE_LIVE_STRATEGY_V1` with artifact checksum verification and `LIVE_SHADOW` audit logging
+  - Added `parity.py` (`run_historical_vs_live_parity_audit`) and strengthened `check_independent_holdout_readiness` to exclude unrecovered gap/incomplete sessions (`eligible_sessions_available=0` / `INDEPENDENT_HOLDOUT_PENDING`)
+  - Updated `GET /api/v1/live/status` and `LiveMarket.jsx` to display shadow pipeline status, original strategy decision, frozen ML score, rejection reasons, and token expiry
+- **Parity Results (100 Development Timestamps)**:
+  - `evaluated_count`: `100`, `max_feature_diff`: `0.0`, `feature_mismatches_count`: `0`
+  - `strategy_mismatches_count`: `0`, `max_raw_score_diff`: `0.0`, `max_calibrated_prob_diff`: `0.0`, `parity_passed`: `true`
+- **Safety Locks**: `LIVE_TRADING_ENABLED=false`, `FYERS_DATA_ENABLED=false`, `FYERS_ORDER_EXECUTION_ENABLED=false`, `LIVE_PIPELINE_INFERENCE_ENABLED=false`, `execution_authorized=false`, `training_authorized=false`, `production_approved=false`, `phase15_authorized=false`.

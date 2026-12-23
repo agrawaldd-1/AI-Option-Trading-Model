@@ -139,6 +139,14 @@ class ReadOnlyFyersWSClient:
     def record_heartbeat(self, at: datetime | None = None) -> None:
         self.last_heartbeat_at = at or datetime.now(timezone.utc)
 
+    def reset_acknowledgements(self) -> None:
+        """Reset SDK authentication and subscription acks before reconnecting."""
+        self.connected = False
+        self.auth_acknowledged = False
+        self.full_mode_acknowledged = False
+        self.subscription_acknowledged = False
+        self.acknowledged_symbols.clear()
+
     def next_reconnect_delay(self) -> float:
         d = self._backoff_sec
         self._backoff_sec = min(self._backoff_sec * 2.0, 60.0)

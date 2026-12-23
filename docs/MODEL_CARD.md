@@ -36,3 +36,9 @@
 - **Verified Results Bundle:** `nifty_ml_11d3_11d4_research_results.zip` (SHA-256 `371a9f4bf2aafb718fb1e198385d1036b339ceae9e89faba52cb71f8d63cb433`, `32/32` comparison rows reconciled against `2,693` matched predictions).
 - **Frozen Operating Point:** `RAW_MOVEMENT_SCORE` (`binary_movement_pipeline.joblib`, SHA-256 `acc2c97787e0fcb4c6ac51481745dab3fb12e630e6c83d65aeac7e39ac598bd1`), `threshold_value = 0.35357199572141323` (30% nominal coverage on post-train `meta_dataset_v1.0.1/validation.parquet`, `2,193` rows), kept strictly separate from `binary_movement_calibrator_sigmoid.joblib` (SHA-256 `906a5473700e41daa1c9054a249745fa02a9273cb18874a7286ac02f226a23d3`).
 - **Holdout & Execution:** `INDEPENDENT_HOLDOUT_PENDING` (`0/60` post-`2026-11-09` sessions available), `RESEARCH_ONLY`, `LIVE_TRADING_ENABLED=false`, `execution_authorized=false`.
+
+
+## Phase 14.4 — Live Shadow Inference Parity Addendum
+- **Frozen Candidate**: `full_99_baseline_control_binary_lr_906a5473` (Policy `11d5.1.0`, 99 canonical features, `RAW_MOVEMENT_SCORE` threshold `0.35357199572141323`)
+- **Historical vs. Live Parity (100 Dev Timestamps)**: `max_feature_diff = 0.0`, `strategy_mismatches = 0`, `max_raw_score_diff = 0.0`, `max_calibrated_prob_diff = 0.0`.
+- **Execution & Holdout**: `LIVE_PIPELINE_INFERENCE_ENABLED=false` by default; `execution_authorized=false`; `holdout_status=INDEPENDENT_HOLDOUT_PENDING` (`0 / 60` eligible unseen sessions).

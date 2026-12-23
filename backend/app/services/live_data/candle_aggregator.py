@@ -90,7 +90,7 @@ class LiveCandleAggregator:
                 cur["completed"] = True
                 cur["quality_status"] = "VALID"
             cur["finalized_at"] = rec
-            cur["available_at"] = max(bar_close, cur.get("last_received_at", bar_close))
+            cur["available_at"] = max(bar_close, cur["finalized_at"], cur.get("last_received_at", bar_close))
             if cur["completed"]:
                 self.completed.append(cur)
             completed_bar = cur
@@ -154,7 +154,7 @@ class LiveCandleAggregator:
         if ref.tzinfo is None:
             ref = ref.replace(tzinfo=timezone.utc)
         cur["finalized_at"] = ref
-        cur["available_at"] = max(bar_close, session_close_utc, cur.get("last_received_at", ref))
+        cur["available_at"] = max(bar_close, session_close_utc, cur["finalized_at"], cur.get("last_received_at", ref))
         if cur["completed"]:
             self.completed.append(cur)
         return cur

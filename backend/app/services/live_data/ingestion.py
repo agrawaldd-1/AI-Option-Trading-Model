@@ -167,12 +167,22 @@ class LiveIngestionWorkerManager:
                     pytime.sleep(min(delay, 5.0))
                     ws_client.sdk_errors.clear()
                     ws_client.reconnect_count += 1
+                    ws_client.reset_acknowledgements()
                     try:
                         if ws_client._ws._sdk_socket is not None:
                             ws_client._ws._sdk_socket.close_connection()
                     except Exception:
                         pass
                     ws_client.start_sdk_stream(symbols, data_type="SymbolUpdate")
+                    re_ack_deadline = pytime.monotonic() + 15.0
+                    while pytime.monotonic() < re_ack_deadline and not self._stop_event.is_set():
+                        if ws_client.auth_acknowledged and ws_client.subscription_acknowledged:
+                            break
+                        if ws_client.sdk_errors:
+                            raise RuntimeError(f"SDK_RECONNECT_ERROR:{ws_client.sdk_errors[-1]}")
+                        pytime.sleep(0.1)
+                    if not (ws_client.auth_acknowledged and ws_client.subscription_acknowledged):
+                        raise TimeoutError("FYERS_SDK_RECONNECT_ACK_TIMEOUT")
                     ws_sess.status = "RECONNECTED"
                     db.commit()
                     try:

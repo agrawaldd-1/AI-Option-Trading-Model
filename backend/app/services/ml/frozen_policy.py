@@ -84,8 +84,21 @@ def check_independent_holdout_readiness(
     inst = db.execute(select(Instrument).where(Instrument.symbol == "NSE:NIFTY50-INDEX").limit(1)).scalar_one_or_none()
     eligible_sessions = 0
     candidate_sessions = 0
+    incomplete_or_gap_sessions = 0
     if inst is not None:
+        from app.models.live_data import DataGapRecord
+
         cutoff_utc = datetime(2026, 11, 9, 18, 30, tzinfo=timezone.utc)
+        gap_dates = {
+            r[0]
+            for r in db.execute(
+                select(func.date(func.timezone("Asia/Kolkata", DataGapRecord.gap_start)))
+                .where(
+                    DataGapRecord.instrument_symbol == "NSE:NIFTY50-INDEX",
+                    DataGapRecord.recovered.is_(False),
+                )
+            ).all()
+        }
         ist_date = func.date(func.timezone("Asia/Kolkata", MarketCandle.timestamp))
         candle_rows = db.execute(
             select(
@@ -107,7 +120,7 @@ def check_independent_holdout_readiness(
         feat_rows = db.execute(
             select(
                 feat_ist_date.label("sess_date"),
-                func.count(MarketFeature.id).label("feat_cnt"),
+                func.count(func.distinct(MarketFeature.timestamp)).label("feat_cnt"),
             )
             .where(
                 MarketFeature.instrument_id == inst.id,
@@ -125,8 +138,11 @@ def check_independent_holdout_readiness(
             max_ts_utc = r.max_ts.astimezone(timezone.utc) if r.max_ts.tzinfo else r.max_ts.replace(tzinfo=timezone.utc)
             is_completed = int(r.bar_cnt) >= min_bars_per_session and max_ts_utc.time() >= time(9, 50)
             has_features = feat_counts.get(r.sess_date, 0) >= min_bars_per_session
-            if is_completed and has_features:
+            has_unrecovered_gap = r.sess_date in gap_dates
+            if is_completed and has_features and not has_unrecovered_gap:
                 eligible_sessions += 1
+            else:
+                incomplete_or_gap_sessions += 1
 
     return {
         "holdout_status": "READY_FOR_UNSEEN_EVALUATION" if eligible_sessions >= min_req else "INDEPENDENT_HOLDOUT_PENDING",
@@ -134,6 +150,7 @@ def check_independent_holdout_readiness(
         "min_required_sessions": min_req,
         "min_bars_per_completed_session": min_bars_per_session,
         "candidate_sessions_seen": candidate_sessions,
+        "incomplete_or_gap_sessions_excluded": incomplete_or_gap_sessions,
         "eligible_sessions_available": eligible_sessions,
         "feature_version_checked": feat_ver,
         "tune_on_holdout_allowed": False,

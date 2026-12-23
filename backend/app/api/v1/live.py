@@ -6,9 +6,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.v1.risk import SAFETY_FLAGS, require_risk_auth
+from app.core.config import get_settings
 from app.db.session import get_db
 from app.models.instrument import Instrument
+from app.models.ml import MLResearchDecisionLog
 from app.models.options_analysis import OptionQuote
+from app.models.strategies import StrategyDecisionLedger
 from app.services.backtesting.data_loader import check_historical_execution_data_readiness
 from app.services.broker.fyers.authentication import get_auth_status
 from app.services.live_data.data_quality import get_live_data_quality_summary
@@ -29,15 +32,48 @@ class StartIngestionRequest(BaseModel):
 
 @router.get("/status")
 def live_status(db: Session = Depends(get_db)) -> dict[str, Any]:
-    auth = get_auth_status(db)
+    s = get_settings()
+    auth = get_auth_status(db, s)
     health = get_live_feed_health_status(db)
     holdout = get_holdout_collection_status(db)
     quality = get_live_data_quality_summary(db)
+    latest_strat = db.execute(
+        select(StrategyDecisionLedger)
+        .where(StrategyDecisionLedger.research_profile == "ONLINE_LIVE_STRATEGY_V1")
+        .order_by(StrategyDecisionLedger.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    latest_shadow = db.execute(
+        select(MLResearchDecisionLog)
+        .where(MLResearchDecisionLog.mode == "LIVE_SHADOW")
+        .order_by(MLResearchDecisionLog.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
     return {
         "auth_status": auth,
         "feed_health": health,
         "holdout_collection": holdout,
         "data_quality": quality,
+        "live_pipeline": {
+            "live_pipeline_inference_enabled": s.LIVE_PIPELINE_INFERENCE_ENABLED,
+            "latest_strategy": {
+                "decision": latest_strat.decision,
+                "strategy_name": latest_strat.strategy_name,
+                "decision_timestamp": latest_strat.decision_timestamp.isoformat(),
+                "rejection_reasons": latest_strat.rejection_reasons_json,
+            }
+            if latest_strat
+            else None,
+            "latest_shadow_ml": {
+                "decision": latest_shadow.decision,
+                "raw_movement_score": latest_shadow.raw_movement_score,
+                "threshold_value": latest_shadow.threshold_value,
+                "rejection_reasons": latest_shadow.rejection_reasons_json,
+                "inference_timestamp": latest_shadow.inference_timestamp.isoformat(),
+            }
+            if latest_shadow
+            else None,
+        },
         "market_hours_streaming_verified": False,
         **SAFETY_FLAGS,
     }

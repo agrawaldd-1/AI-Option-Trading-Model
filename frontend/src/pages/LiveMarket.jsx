@@ -143,6 +143,44 @@ export default function LiveMarket() {
       </div>
 
       <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-4 space-y-2">
+        <h3 className="text-base font-semibold text-white">Causal Live Strategy &amp; Frozen ML Shadow Inference</h3>
+        <div className="grid gap-3 md:grid-cols-4 text-xs">
+          <div>
+            <span className="text-slate-400">Shadow Pipeline:</span>{" "}
+            <span className="text-white font-medium">
+              {live?.live_pipeline?.live_pipeline_inference_enabled ? "ENABLED (RESEARCH_ONLY)" : "DISABLED_BY_SAFETY_LOCK"}
+            </span>
+          </div>
+          <div>
+            <span className="text-slate-400">Original Strategy (v1.0.3):</span>{" "}
+            <span className="text-white font-medium">
+              {live?.live_pipeline?.latest_strategy
+                ? `${live.live_pipeline.latest_strategy.decision} (${live.live_pipeline.latest_strategy.strategy_name})`
+                : "UNAVAILABLE"}
+            </span>
+          </div>
+          <div>
+            <span className="text-slate-400">Frozen ML Score (11d5.1.0):</span>{" "}
+            <span className="text-white font-medium">
+              {live?.live_pipeline?.latest_shadow_ml?.raw_movement_score != null
+                ? Number(live.live_pipeline.latest_shadow_ml.raw_movement_score).toFixed(6)
+                : "UNAVAILABLE"}
+            </span>
+          </div>
+          <div>
+            <span className="text-slate-400">ML Filter Decision:</span>{" "}
+            <span className="text-white font-medium">
+              {live?.live_pipeline?.latest_shadow_ml?.decision || "UNAVAILABLE"}
+            </span>
+          </div>
+        </div>
+        <div className="text-xs text-slate-400">
+          Token Expiry: {broker?.expires_at || "N/A"} | Rejection Reasons:{" "}
+          {live?.live_pipeline?.latest_shadow_ml?.rejection_reasons?.join(", ") || "NONE"}
+        </div>
+      </div>
+
+      <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-4 space-y-2">
         <h3 className="text-base font-semibold text-white">Live Ingestion &amp; Sync Jobs</h3>
         {jobs.length === 0 ? (
           <p className="text-xs text-slate-400">No live ingestion jobs recorded yet. Live prices unavailable while disconnected.</p>
