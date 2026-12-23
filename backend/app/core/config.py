@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     FYERS_WEBSOCKET_ENABLED: bool = False
     FYERS_DATA_ENABLED: bool = False
     FYERS_ORDER_EXECUTION_ENABLED: bool = False
+    LIVE_PIPELINE_INFERENCE_ENABLED: bool = False
     FYERS_PLAN_TIER: Literal["STANDARD", "PRIME"] = "STANDARD"
 
     MARKET_DATA_TIMEZONE: str = "Asia/Kolkata"

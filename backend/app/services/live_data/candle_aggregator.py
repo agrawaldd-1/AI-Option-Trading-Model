@@ -15,18 +15,32 @@ IST = ZoneInfo("Asia/Kolkata")
 
 
 class LiveCandleAggregator:
-    """Maintains separate forming and completed 5m candle states using NSE session alignment."""
+    """
+    Maintains separate forming and completed 5m candle states using NSE session alignment.
+    Prevents 15:30 IST boundary from creating an extra invalid 5m candle, and marks
+    intervals with disconnects/gaps as partial rather than VALID complete candles.
+    """
 
     def __init__(self) -> None:
         self.forming: dict[str, dict[str, Any]] = {}
         self.completed: list[dict[str, Any]] = []
+        self._disconnected_windows: dict[str, list[tuple[datetime, datetime]]] = {}
+
+    def mark_interval_disconnected(self, symbol: str, gap_start: datetime, gap_end: datetime) -> None:
+        self._disconnected_windows.setdefault(symbol, []).append((gap_start, gap_end))
+
+    def _overlaps_disconnect(self, symbol: str, bar_start: datetime, bar_end: datetime) -> bool:
+        for gs, ge in self._disconnected_windows.get(symbol, []):
+            if gs < bar_end and ge > bar_start:
+                return True
+        return False
 
     def add_tick(
         self,
         symbol: str,
         exchange_ts: datetime,
         price: float,
-        volume: int = 0,
+        volume: int | None = 0,
         *,
         received_at: datetime | None = None,
         open_interest: int | None = None,
@@ -38,23 +52,31 @@ class LiveCandleAggregator:
         ist_dt = ex.astimezone(IST)
         if not is_nse_trading_day(ist_dt.date()):
             return None
-        if not (time(9, 15) <= ist_dt.time() <= time(15, 30)):
+        t_ist = ist_dt.time()
+        # Reject before 09:15 or after 15:30; at exact 15:30:00 clamp into the 15:25 bucket so no 15:30 bar is created
+        if t_ist < time(9, 15) or t_ist > time(15, 30):
             return None
-
-        bucket_min = (ist_dt.minute // 5) * 5
-        bucket_start_ist = ist_dt.replace(minute=bucket_min, second=0, microsecond=0)
+        if t_ist == time(15, 30):
+            bucket_start_ist = ist_dt.replace(hour=15, minute=25, second=0, microsecond=0)
+        else:
+            bucket_min = (ist_dt.minute // 5) * 5
+            bucket_start_ist = ist_dt.replace(minute=bucket_min, second=0, microsecond=0)
         bucket_start_utc = bucket_start_ist.astimezone(timezone.utc)
 
         cur = self.forming.get(symbol)
         completed_bar: dict[str, Any] | None = None
         if cur is not None and cur["timestamp"] < bucket_start_utc:
-            cur["completed"] = True
             bar_close = cur["timestamp"] + timedelta(minutes=5)
+            has_gap = self._overlaps_disconnect(symbol, cur["timestamp"], bar_close)
+            cur["completed"] = not has_gap
+            cur["quality_status"] = "PARTIAL_GAP" if has_gap else "VALID"
             cur["available_at"] = max(bar_close, cur.get("last_received_at", bar_close))
-            self.completed.append(cur)
+            if cur["completed"]:
+                self.completed.append(cur)
             completed_bar = cur
             cur = None
 
+        inc_vol = max(0, int(volume)) if volume is not None else 0
         if cur is None:
             self.forming[symbol] = {
                 "symbol": symbol,
@@ -64,16 +86,17 @@ class LiveCandleAggregator:
                 "high": float(price),
                 "low": float(price),
                 "close": float(price),
-                "volume": max(0, int(volume)),
+                "volume": inc_vol,
                 "open_interest": open_interest,
                 "last_received_at": rec,
                 "completed": False,
+                "quality_status": "FORMING",
             }
         else:
             cur["high"] = max(cur["high"], float(price))
             cur["low"] = min(cur["low"], float(price))
             cur["close"] = float(price)
-            cur["volume"] += max(0, int(volume))
+            cur["volume"] += inc_vol
             if open_interest is not None:
                 cur["open_interest"] = open_interest
             cur["last_received_at"] = max(cur["last_received_at"], rec)
@@ -91,13 +114,17 @@ class LiveCandleAggregator:
         if cur is None or cur["timestamp"].astimezone(IST).date() != session_date_ist:
             return None
         self.forming.pop(symbol)
-        cur["completed"] = True
+        bar_close = cur["timestamp"] + timedelta(minutes=5)
+        has_gap = self._overlaps_disconnect(symbol, cur["timestamp"], bar_close)
+        cur["completed"] = not has_gap
+        cur["quality_status"] = "PARTIAL_GAP" if has_gap else "VALID"
         session_close_utc = datetime.combine(session_date_ist, time(15, 30), tzinfo=IST).astimezone(timezone.utc)
         ref = finalized_at or datetime.now(timezone.utc)
         if ref.tzinfo is None:
             ref = ref.replace(tzinfo=timezone.utc)
-        cur["available_at"] = max(cur["timestamp"] + timedelta(minutes=5), session_close_utc, cur.get("last_received_at", ref))
-        self.completed.append(cur)
+        cur["available_at"] = max(bar_close, session_close_utc, cur.get("last_received_at", ref))
+        if cur["completed"]:
+            self.completed.append(cur)
         return cur
 
 
@@ -118,7 +145,6 @@ def _bucket_start_and_expected_bars(ts_utc: datetime, target_timeframe: str) -> 
             microsecond=0,
         )
         b_start = b_start_ist.astimezone(timezone.utc)
-        # 15:15-15:30 IST is the partial 15-minute (3x 5m) session-end 1h bar
         if b_start_ist.time() == time(15, 15):
             return b_start, 3, b_start + timedelta(minutes=15)
         return b_start, 12, b_start + timedelta(hours=1)
@@ -142,14 +168,14 @@ def aggregate_higher_timeframes_from_5m(
     target_timeframe: str,
 ) -> list[dict[str, Any]]:
     """
-    Aggregate completed 5m bars into calendar-aligned 15m, 1h, or 1d bars ONLY when
+    Aggregate completed VALID 5m bars into calendar-aligned 15m, 1h, or 1d bars ONLY when
     all consecutive constituent 5m candles for the full interval are present.
     """
     if not bars_5m:
         return []
     grouped: dict[tuple[str, datetime], tuple[int, datetime, list[dict[str, Any]]]] = {}
     for bar in sorted(bars_5m, key=lambda b: b["timestamp"]):
-        if not bar.get("completed"):
+        if not bar.get("completed") or bar.get("quality_status", "VALID") != "VALID":
             continue
         b_start, exp_count, b_close = _bucket_start_and_expected_bars(bar["timestamp"], target_timeframe)
         key = (bar["symbol"], b_start)
@@ -159,7 +185,6 @@ def aggregate_higher_timeframes_from_5m(
 
     out: list[dict[str, Any]] = []
     for (sym, b_start), (exp_count, b_close, group) in sorted(grouped.items(), key=lambda kv: kv[0][1]):
-        # Deduplicate constituent 5m timestamps before validating consecutiveness
         by_ts = {g["timestamp"]: g for g in group}
         ordered = [by_ts[ts] for ts in sorted(by_ts)]
         if not _are_consecutive_5m_bars(ordered, b_start, exp_count):
@@ -180,6 +205,7 @@ def aggregate_higher_timeframes_from_5m(
                 "volume": sum(int(g.get("volume", 0)) for g in ordered),
                 "open_interest": ordered[-1].get("open_interest"),
                 "completed": True,
+                "quality_status": "VALID",
             }
         )
     return out
@@ -191,8 +217,8 @@ def persist_completed_candle(
     *,
     data_source: str = "FYERS_LIVE_V3",
 ) -> bool:
-    """Idempotently persist a completed candle with actual availability provenance into MarketCandle."""
-    if not bar.get("completed"):
+    """Idempotently persist a completed VALID candle with actual availability provenance into MarketCandle."""
+    if not bar.get("completed") or bar.get("quality_status", "VALID") != "VALID":
         return False
     inst = db.execute(select(Instrument).where(Instrument.symbol == bar["symbol"]).limit(1)).scalar_one_or_none()
     if inst is None:
@@ -220,3 +246,50 @@ def persist_completed_candle(
     res = db.execute(stmt)
     db.commit()
     return int(res.rowcount or 0) > 0
+
+
+def reconcile_live_candles_with_historical(
+    live_bars: list[dict[str, Any]],
+    *,
+    provider: Any,
+    symbol: str,
+    session_date_ist: date,
+) -> dict[str, Any]:
+    """Reconcile completed live 5m OHLC candles against genuine FYERS historical candles."""
+    hist_res = provider.get_historical_candles(
+        symbol=symbol,
+        timeframe="5m",
+        start_date=session_date_ist,
+        end_date=session_date_ist,
+    )
+    hist_by_ts = {c.timestamp: c for c in hist_res.items}
+    matched = 0
+    max_close_diff = 0.0
+    mismatches: list[dict[str, Any]] = []
+    for lb in live_bars:
+        if lb.get("symbol") != symbol or not lb.get("completed"):
+            continue
+        hb = hist_by_ts.get(lb["timestamp"])
+        if hb is None:
+            continue
+        matched += 1
+        c_diff = abs(float(lb["close"]) - float(hb.close))
+        max_close_diff = max(max_close_diff, c_diff)
+        if c_diff > 1e-2:
+            mismatches.append(
+                {
+                    "timestamp": lb["timestamp"].isoformat(),
+                    "live_close": float(lb["close"]),
+                    "hist_close": float(hb.close),
+                    "diff": round(c_diff, 4),
+                }
+            )
+    return {
+        "symbol": symbol,
+        "session_date": session_date_ist.isoformat(),
+        "live_completed_count": len([b for b in live_bars if b.get("symbol") == symbol and b.get("completed")]),
+        "historical_count": len(hist_res.items),
+        "matched_count": matched,
+        "max_close_diff": round(max_close_diff, 4),
+        "mismatches": mismatches,
+    }

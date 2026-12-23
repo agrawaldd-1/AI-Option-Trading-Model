@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models.features import MarketFeature
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
@@ -58,12 +59,19 @@ def compute_incremental_live_features(
     horizon_minutes: int = 15,
     max_staleness_seconds: float = 900.0,
     candle_timestamp: datetime | None = None,
+    bypass_safety_gate_for_test: bool = False,
 ) -> dict[str, Any]:
     """
     Compute and persist causal incremental live features for a completed candle
     using an isolated feature_version (`ONLINE_LIVE_FEATURES_V1`).
-    Fails closed when upstream data is missing or stale.
+    Remains disabled unless LIVE_PIPELINE_INFERENCE_ENABLED=true.
     """
+    if not bypass_safety_gate_for_test and not get_settings().LIVE_PIPELINE_INFERENCE_ENABLED:
+        return {
+            "status": "DISABLED_BY_SAFETY_LOCK",
+            "reason": "LIVE_PIPELINE_INFERENCE_ENABLED is false until causal parity is verified.",
+            "dataset_identity": ONLINE_FEATURE_SOURCE_IDENTITY,
+        }
     inst = db.execute(select(Instrument).where(Instrument.symbol == symbol).limit(1)).scalar_one_or_none()
     if inst is None:
         return {"status": "UNAVAILABLE", "reason": "INSTRUMENT_NOT_FOUND", "dataset_identity": ONLINE_FEATURE_SOURCE_IDENTITY}

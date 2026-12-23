@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models.instrument import Instrument
 from app.models.market_candle import MarketCandle
 from app.models.strategies import StrategyDecisionLedger
@@ -21,17 +22,26 @@ def evaluate_live_strategy_on_completed_candle(
     horizon_minutes: int = 15,
     max_staleness_seconds: float = 900.0,
     candle_timestamp: datetime | None = None,
+    bypass_safety_gate_for_test: bool = False,
 ) -> dict[str, Any]:
     """
     Evaluate causal live strategy rules on a completed 5m candle and persist an
     isolated StrategyDecisionLedger record (`ONLINE_LIVE_STRATEGY_V1`).
-    Fails closed when upstream features or candles are incomplete or stale.
+    Remains disabled unless LIVE_PIPELINE_INFERENCE_ENABLED=true.
     """
+    if not bypass_safety_gate_for_test and not get_settings().LIVE_PIPELINE_INFERENCE_ENABLED:
+        return {
+            "status": "DISABLED_BY_SAFETY_LOCK",
+            "reason": "LIVE_PIPELINE_INFERENCE_ENABLED is false until causal parity is verified.",
+            "dataset_identity": ONLINE_STRATEGY_DATASET_IDENTITY,
+            "execution_authorized": False,
+        }
     feat_res = compute_incremental_live_features(
         db,
         horizon_minutes=horizon_minutes,
         max_staleness_seconds=max_staleness_seconds,
         candle_timestamp=candle_timestamp,
+        bypass_safety_gate_for_test=bypass_safety_gate_for_test,
     )
     if feat_res.get("status") != "READY":
         return {

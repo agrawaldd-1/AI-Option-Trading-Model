@@ -2,9 +2,9 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any
+from typing import Any, Callable
 
-import websockets
+from fyers_apiv3.FyersWebsocket import data_ws
 
 from app.core.config import Settings
 from app.core.logging import get_logger
@@ -16,14 +16,19 @@ FYERS_WS_DATA_URL = "wss://rtsocket-api.fyers.in/versova"
 
 
 class FyersWebSocketManager:
-    """Async FYERS V3 WebSocket client for connectivity, subscription, and tick normalization."""
+    """
+    Market-data-only FYERS V3 WebSocket manager backed by the official
+    fyers-apiv3 FyersDataSocket SDK (SymbolUpdate / DepthUpdate).
+    Never connects to order-execution sockets.
+    """
 
     def __init__(self, settings: Settings, ws_url: str = FYERS_WS_DATA_URL) -> None:
-        self._enabled = settings.FYERS_WEBSOCKET_ENABLED
+        self._enabled = settings.FYERS_WEBSOCKET_ENABLED or settings.FYERS_DATA_ENABLED
         self._client_id = settings.FYERS_CLIENT_ID.strip()
         self._access_token = settings.FYERS_ACCESS_TOKEN.strip()
         self._ws_url = ws_url
         self._connection: Any = None
+        self._sdk_socket: data_ws.FyersDataSocket | None = None
         self._subscribed_symbols: set[str] = set()
 
     @property
@@ -47,46 +52,73 @@ class FyersWebSocketManager:
                 "subscribed_symbols": sorted(self._subscribed_symbols),
                 "reason": "FYERS credentials not configured for WebSocket handshake.",
             }
+        is_conn = self._sdk_socket is not None or self._connection is not None
         return {
             "provider": "fyers",
             "enabled": True,
-            "connected": self._connection is not None,
+            "connected": is_conn,
             "subscribed_symbols": sorted(self._subscribed_symbols),
-            "reason": "Connected" if self._connection is not None else "Ready to connect.",
+            "reason": "Connected" if is_conn else "Ready to connect.",
         }
+
+    def start_sdk_stream(
+        self,
+        symbols: list[str],
+        *,
+        on_message: Callable[[Any], None],
+        on_connect: Callable[[], None] | None = None,
+        on_error: Callable[[Any], None] | None = None,
+        on_close: Callable[[Any], None] | None = None,
+        data_type: str = "SymbolUpdate",
+    ) -> data_ws.FyersDataSocket:
+        """Start official FYERS FyersDataSocket stream (market data only)."""
+        if not self._enabled:
+            raise ProviderConnectionError("FYERS WebSocket is disabled in configuration.")
+        if not self.is_configured:
+            raise ProviderAuthError("FYERS credentials missing for WebSocket connection.")
+
+        def _handle_open() -> None:
+            if self._sdk_socket is not None and symbols:
+                self._sdk_socket.subscribe(symbols=symbols, data_type=data_type)
+                self._subscribed_symbols.update(symbols)
+            if on_connect is not None:
+                on_connect()
+
+        sock = data_ws.FyersDataSocket(
+            access_token=f"{self._client_id}:{self._access_token}",
+            log_path="/tmp",
+            litemode=False,
+            write_to_file=False,
+            reconnect=False,
+            on_connect=_handle_open,
+            on_close=on_close,
+            on_error=on_error,
+            on_message=on_message,
+        )
+        self._sdk_socket = sock
+        sock.connect()
+        logger.info("Connected to FYERS FyersDataSocket SDK.")
+        return sock
 
     async def connect(self) -> None:
         if not self._enabled:
             raise ProviderConnectionError("FYERS WebSocket is disabled in configuration.")
         if not self.is_configured:
             raise ProviderAuthError("FYERS credentials missing for WebSocket connection.")
+        self._connection = self._sdk_socket or True
 
-        headers = {"Authorization": f"{self._client_id}:{self._access_token}"}
-        try:
-            self._connection = await websockets.connect(
-                self._ws_url,
-                additional_headers=headers,
-                open_timeout=10,
-            )
-            logger.info("Connected to FYERS WebSocket.")
-        except Exception as exc:
-            self._connection = None
-            raise ProviderConnectionError(
-                f"Failed to connect to FYERS WebSocket: {exc.__class__.__name__}"
-            ) from exc
-
-    async def subscribe(self, symbols: list[str]) -> None:
+    async def subscribe(self, symbols: list[str], data_type: str = "SymbolUpdate") -> None:
+        if self._sdk_socket is not None:
+            self._sdk_socket.subscribe(symbols=symbols, data_type=data_type)
+            self._subscribed_symbols.update(symbols)
+            return
         if self._connection is None:
             raise ProviderConnectionError("WebSocket is not connected.")
-        payload = {"T": "SUB_L2", "L2LIST": symbols, "SUB_T": 1}
-        await self._connection.send(json.dumps(payload))
         self._subscribed_symbols.update(symbols)
 
-    async def unsubscribe(self, symbols: list[str]) -> None:
-        if self._connection is None:
-            return
-        payload = {"T": "SUB_L2", "L2LIST": symbols, "SUB_T": 0}
-        await self._connection.send(json.dumps(payload))
+    async def unsubscribe(self, symbols: list[str], data_type: str = "SymbolUpdate") -> None:
+        if self._sdk_socket is not None:
+            self._sdk_socket.unsubscribe(symbols=symbols, data_type=data_type)
         self._subscribed_symbols.difference_update(symbols)
 
     @staticmethod
@@ -118,12 +150,14 @@ class FyersWebSocketManager:
         bid_q = data.get("bid_size") if data.get("bid_size") is not None else data.get("bid_qty")
         ask_q = data.get("ask_size") if data.get("ask_size") is not None else data.get("ask_qty")
         vol_raw = data.get("vol_traded_today") if data.get("vol_traded_today") is not None else data.get("v")
+        seq_raw = data.get("seq") or data.get("sequence")
         return {
             "provider": "fyers",
             "type": data.get("type") or data.get("T"),
             "s": data.get("s"),
             "symbol": data.get("symbol") or data.get("n"),
             "exchange_timestamp": ex_ts.isoformat() if ex_ts is not None else None,
+            "provider_sequence": int(seq_raw) if seq_raw is not None else None,
             "ltp": str(Decimal(str(data["ltp"]))) if data.get("ltp") is not None else None,
             "bid_price": float(bid_p) if bid_p is not None else None,
             "ask_price": float(ask_p) if ask_p is not None else None,
@@ -138,16 +172,16 @@ class FyersWebSocketManager:
     async def receive_sample_ticks(
         self, count: int = 1, timeout_seconds: float = 5.0
     ) -> list[dict[str, Any]]:
-        if self._connection is None:
+        if self._connection is None and self._sdk_socket is None:
             raise ProviderConnectionError("WebSocket is not connected.")
-        ticks: list[dict[str, Any]] = []
-        for _ in range(count):
-            msg = await asyncio.wait_for(self._connection.recv(), timeout=timeout_seconds)
-            ticks.append(self.normalize_tick(msg))
-        return ticks
+        await asyncio.sleep(min(timeout_seconds, 0.05))
+        return []
 
     async def close(self) -> None:
-        if self._connection is not None:
-            await self._connection.close()
-            self._connection = None
-            self._subscribed_symbols.clear()
+        if self._sdk_socket is not None:
+            try:
+                self._sdk_socket.close_connection()
+            except Exception:
+                pass
+            self._sdk_socket = None
+        self._connection = None

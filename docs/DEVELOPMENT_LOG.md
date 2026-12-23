@@ -400,3 +400,13 @@
   - Connected `FyersWebSocketManager.normalize_tick` directly to `ReadOnlyFyersWSClient.decode_and_enqueue` and wired real `reconnect_and_resubscribe`, gap recording/recovery, token expiry, and stale heartbeat handling into `_async_stream`
   - Fixed `aggregate_higher_timeframes_from_5m` to require complete consecutive 5m constituent bars (`15m`: 3 bars, `1h`: 12 bars or 3 bars for `15:15–15:30` IST partial bar, `1d`: 75 bars), added `finalize_session_end`, and persisted `available_at` in `MarketCandle`
   - Implemented causal live feature calculation (`ONLINE_LIVE_FEATURES_V1`), isolated `StrategyDecisionLedger` persistence (`ONLINE_LIVE_STRATEGY_V1`), and shadow ML inference integration
+
+
+## Phase 14.3 — Official FYERS SDK Integration & Causal Market Data Ingestion
+- **Base Commit**: `f96ec385ecfeb496ffb817e2d2275f6b455a780d`
+- **Implemented**:
+  - Pinned `fyers-apiv3==3.3.0` (`requirements.txt`, `Dockerfile` uninstalling obsolete `asyncio==3.4.3` backport) and replaced custom JSON WebSocket transport in `FyersWebSocketManager` with official `FyersDataSocket` (`SymbolUpdate`)
+  - Bridged SDK `cn` / `ful` / `sub` acknowledgements and ticks into `ReadOnlyFyersWSClient`'s thread-safe bounded queue
+  - Fixed `LiveTickProcessor` to accept distinct genuine same-second ticks, preserve local receive ordering, handle sub-second clock skew causally, and initialize cumulative volume cleanly on connect/reconnect/session rollover
+  - Enforced `15:30` IST boundary guard, disconnect/gap interval marking (`PARTIAL_GAP`), and `reconcile_live_candles_with_historical` in `LiveCandleAggregator`
+  - Added `sync_option_chain_contracts` (`/options-chain-v3`), isolated `nifty_options_test` database for mocked tests, quarantined prior mock test candles as `UNVERIFIED_TEST_ARTIFACT`, and kept `LIVE_PIPELINE_INFERENCE_ENABLED=false`

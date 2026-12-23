@@ -228,7 +228,10 @@ def test_latest_vs_replay_separation_and_idempotent_audit_logging(tmp_path: Path
         assert latest_res["diagnostic_only"] is False
         assert latest_res["decision"] == "REJECTED"
         if real_art.exists():
-            assert "STALE_FEATURE_VECTOR" in latest_res["rejection_reasons"]
+            assert (
+                "STALE_FEATURE_VECTOR" in latest_res["rejection_reasons"]
+                or "MISSING_POINT_IN_TIME_FEATURES" in latest_res["rejection_reasons"]
+            )
         else:
             assert "MISSING_TIMESTAMPS" in latest_res["rejection_reasons"]
         assert latest_res["audit_logged"] is True

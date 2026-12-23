@@ -1,5 +1,5 @@
 import math
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -11,18 +11,28 @@ IST = ZoneInfo("Asia/Kolkata")
 
 class LiveTickProcessor:
     """
-    Validates, deduplicates, resolves cumulative volume deltas, and rejects
-    out-of-order, conflicting, non-finite, or out-of-session ticks per symbol.
+    Validates, deduplicates identical repeated messages, accepts genuine
+    same-second ticks with distinct price/volume/depth/OI, preserves local
+    receive ordering, and initializes cumulative volume cleanly on connect
+    or session rollover without fabricating missing volume.
     """
 
     def __init__(self) -> None:
         self._last_ts_by_symbol: dict[str, datetime] = {}
-        self._last_ltp_by_symbol: dict[str, float] = {}
+        self._last_sig_by_symbol: dict[str, tuple[Any, ...]] = {}
         self._last_cum_vol_by_symbol: dict[str, int] = {}
+        self._last_session_date_by_symbol: dict[str, date] = {}
+        self._local_seq_by_symbol: dict[str, int] = {}
         self.duplicates_dropped = 0
-        self.conflicts_dropped = 0
         self.out_of_order_dropped = 0
         self.invalid_dropped = 0
+
+    def reset_volume_baseline(self, symbol: str | None = None) -> None:
+        """Reset cumulative volume baseline on reconnect so prior volume is not re-counted."""
+        if symbol is None:
+            self._last_cum_vol_by_symbol.clear()
+        else:
+            self._last_cum_vol_by_symbol.pop(symbol, None)
 
     def process_tick(
         self,
@@ -37,6 +47,7 @@ class LiveTickProcessor:
         bid_quantity: int | None = None,
         ask_quantity: int | None = None,
         open_interest: int | None = None,
+        provider_sequence: int | None = None,
     ) -> dict[str, Any]:
         if not symbol or not isinstance(symbol, str):
             self.invalid_dropped += 1
@@ -79,35 +90,54 @@ class LiveTickProcessor:
             self.invalid_dropped += 1
             return {"accepted": False, "reason": "OUTSIDE_NSE_TRADING_SESSION"}
 
+        sig = (
+            ex,
+            round(float(ltp), 6),
+            cumulative_volume,
+            bid_price,
+            ask_price,
+            bid_quantity,
+            ask_quantity,
+            open_interest,
+            provider_sequence,
+        )
+
         prev = self._last_ts_by_symbol.get(symbol)
         if prev is not None:
-            if ex == prev:
-                prev_ltp = self._last_ltp_by_symbol.get(symbol)
-                if prev_ltp is not None and abs(prev_ltp - float(ltp)) > 1e-9:
-                    self.conflicts_dropped += 1
-                    return {"accepted": False, "reason": "CONFLICTING_TICK"}
-                self.duplicates_dropped += 1
-                return {"accepted": False, "reason": "DUPLICATE_TICK"}
             if ex < prev:
                 self.out_of_order_dropped += 1
                 return {"accepted": False, "reason": "OUT_OF_ORDER_TICK"}
+            if ex == prev and self._last_sig_by_symbol.get(symbol) == sig:
+                self.duplicates_dropped += 1
+                return {"accepted": False, "reason": "DUPLICATE_TICK"}
 
-        delta_volume = 0
+        # Session rollover & cumulative volume initialization (never fabricate missing volume)
+        sess_date = ist_dt.date()
+        prev_sess = self._last_session_date_by_symbol.get(symbol)
+        if prev_sess is not None and sess_date != prev_sess:
+            self._last_cum_vol_by_symbol.pop(symbol, None)
+        self._last_session_date_by_symbol[symbol] = sess_date
+
+        delta_volume: int | None = None
         if cumulative_volume is not None:
             if cumulative_volume < 0:
                 self.invalid_dropped += 1
                 return {"accepted": False, "reason": "NEGATIVE_VOLUME"}
             prev_vol = self._last_cum_vol_by_symbol.get(symbol)
             if prev_vol is None:
-                delta_volume = cumulative_volume
+                # First observed tick on connect/reconnect/rollover initializes baseline without dumping prior volume
+                delta_volume = 0
             elif cumulative_volume >= prev_vol:
                 delta_volume = cumulative_volume - prev_vol
             else:
                 delta_volume = 0
             self._last_cum_vol_by_symbol[symbol] = cumulative_volume
 
+        local_seq = self._local_seq_by_symbol.get(symbol, 0) + 1
+        self._local_seq_by_symbol[symbol] = local_seq
         self._last_ts_by_symbol[symbol] = ex
-        self._last_ltp_by_symbol[symbol] = float(ltp)
+        self._last_sig_by_symbol[symbol] = sig
+
         return {
             "accepted": True,
             "symbol": symbol,
@@ -115,5 +145,7 @@ class LiveTickProcessor:
             "delta_volume": delta_volume,
             "cumulative_volume": cumulative_volume,
             "open_interest": open_interest,
+            "local_sequence": local_seq,
+            "provider_sequence": provider_sequence,
             **ts_meta,
         }

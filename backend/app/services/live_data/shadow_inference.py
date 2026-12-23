@@ -4,6 +4,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models.strategies import StrategyDecisionLedger
 from app.services.live_data.strategy_updates import ONLINE_STRATEGY_DATASET_IDENTITY
 from app.services.ml.frozen_policy import load_frozen_research_policy
@@ -19,13 +20,19 @@ def run_shadow_ml_inference(
     *,
     as_of_timestamp: datetime | None = None,
     require_live_ledger: bool = False,
+    bypass_safety_gate_for_test: bool = False,
 ) -> dict[str, Any]:
     """
     Execute research-only shadow inference using the frozen 11d5.1.0 model
     (`full_99_baseline_control_binary_lr_906a5473`) and canonical 99-feature schema.
-    Connects to the isolated live StrategyDecisionLedger when `require_live_ledger=True`
-    and fails closed when upstream features or ledger records are incomplete or stale.
+    Remains disabled unless LIVE_PIPELINE_INFERENCE_ENABLED=true.
     """
+    if not bypass_safety_gate_for_test and not get_settings().LIVE_PIPELINE_INFERENCE_ENABLED:
+        return {
+            "status": "DISABLED_BY_SAFETY_LOCK",
+            "reason": "LIVE_PIPELINE_INFERENCE_ENABLED is false until causal parity is verified.",
+            "execution_authorized": False,
+        }
     policy = load_frozen_research_policy()
     cand = policy.get("primary_candidate", {})
     if cand.get("model_uid") != EXPECTED_PRIMARY_CANDIDATE_UID:
