@@ -209,7 +209,10 @@ def test_frozen_horizon_pinning_and_diagnostic_endpoint(tmp_path: Path):
 
 
 def test_latest_vs_replay_separation_and_idempotent_audit_logging(tmp_path: Path):
+    from sqlalchemy import select
     from app.db.session import SessionLocal
+    from app.models.instrument import Instrument
+    from app.models.market_candle import MarketCandle
     from app.models.ml import MLResearchDecisionLog
     from app.services.ml.inference import run_authoritative_frozen_decision
 
@@ -220,14 +223,32 @@ def test_latest_vs_replay_separation_and_idempotent_audit_logging(tmp_path: Path
 
     db = SessionLocal()
     try:
-        # 1. Latest uses actual server UTC clock and fails closed (STALE_FEATURE_VECTOR with DB data, MISSING_TIMESTAMPS in empty CI DB)
+        inst = db.execute(select(Instrument).where(Instrument.symbol == "NSE:NIFTY50-INDEX").limit(1)).scalar_one_or_none()
+        has_eligible_candle = False
+        if inst is not None:
+            cutoff_candle_start = datetime.now(timezone.utc) - timedelta(minutes=5)
+            has_eligible_candle = (
+                db.execute(
+                    select(MarketCandle.timestamp)
+                    .where(
+                        MarketCandle.instrument_id == inst.id,
+                        MarketCandle.timeframe == "5m",
+                        MarketCandle.quality_status == "VALID",
+                        MarketCandle.timestamp <= cutoff_candle_start,
+                    )
+                    .limit(1)
+                ).scalar_one_or_none()
+                is not None
+            )
+
+        # 1. Latest uses actual server UTC clock and fails closed (STALE_FEATURE_VECTOR/MISSING_POINT_IN_TIME_FEATURES with eligible candles, MISSING_TIMESTAMPS in empty DB)
         latest_res = run_authoritative_frozen_decision(
             db, mode="LATEST", horizon_minutes=15, persist_audit=True, policy_path=pol_path
         )
         assert latest_res["authoritative"] is True
         assert latest_res["diagnostic_only"] is False
         assert latest_res["decision"] == "REJECTED"
-        if real_art.exists():
+        if has_eligible_candle:
             assert (
                 "STALE_FEATURE_VECTOR" in latest_res["rejection_reasons"]
                 or "MISSING_POINT_IN_TIME_FEATURES" in latest_res["rejection_reasons"]
