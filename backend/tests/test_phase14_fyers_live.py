@@ -458,6 +458,20 @@ def test_worker_lifecycle_historical_sync_gaps_and_safety_locked_pipeline():
     mock_client = httpx.Client(transport=httpx.MockTransport(_mock_handler))
     db = TestSessionLocal()
     try:
+        if db.query(Instrument).filter(Instrument.symbol == "NSE:NIFTY50-INDEX").first() is None:
+            db.add(
+                Instrument(
+                    provider="fyers",
+                    provider_instrument_id="NSE:NIFTY50-INDEX",
+                    exchange="NSE",
+                    underlying="NIFTY",
+                    symbol="NSE:NIFTY50-INDEX",
+                    instrument_type="INDEX",
+                    metadata_source="test_seed",
+                )
+            )
+            db.commit()
+
         login = create_fyers_login_url(db, settings=s)
         exchange_fyers_auth_code(db, auth_code="worker_code", state=login["state"], settings=s, http_client=mock_client)
 
