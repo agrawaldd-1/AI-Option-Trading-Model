@@ -241,10 +241,7 @@ def test_fill_ambiguity_missing_exit_and_synthetic_execution_e2e():
 
     client = TestClient(app)
     assert client.get("/api/v1/backtesting/status").status_code == 200
-    assert client.get("/api/v1/backtesting/data-readiness").json()["historical_backtest_status"] in (
-        "INSUFFICIENT_EXECUTION_DATA",
-        "READY_FOR_HISTORICAL_BACKTEST",
-    )
+    assert client.get("/api/v1/backtesting/data-readiness").json()["historical_backtest_status"] == "INSUFFICIENT_EXECUTION_DATA"
     assert client.get(f"/api/v1/backtesting/runs/{run_uid}/performance").status_code == 200
     assert client.get(f"/api/v1/backtesting/runs/{run_uid}/trades").json()["count"] == 1
     assert client.get(f"/api/v1/backtesting/runs/{run_uid}/benchmarks").status_code == 200

@@ -14,6 +14,7 @@ from app.db.session import SessionLocal, get_db
 from app.main import app
 from app.models.instrument import Instrument
 from app.models.live_data import BrokerTokenSession
+from app.models.options_analysis import OptionQuote
 from app.models.strategies import StrategyDecisionLedger
 from app.services.broker.fyers.authentication import (
     create_fyers_login_url,
@@ -269,10 +270,19 @@ def test_ws_budget_same_second_ticks_candle_boundaries_and_gaps():
     assert r_roll["accepted"] is True and r_roll["delta_volume"] == 0
 
     # 15:30:00 IST boundary does NOT create an extra 15:30 5m candle
-    agg = LiveCandleAggregator()
+    agg = LiveCandleAggregator(enforce_mid_interval_guard=False)
     t_1530 = datetime(2026, 11, 9, 10, 0, 0, tzinfo=timezone.utc)  # 15:30:00 IST
     agg.add_tick("NSE:NIFTY50-INDEX", t_1530, 24050.0, volume=10, received_at=t_1530)
     assert agg.forming["NSE:NIFTY50-INDEX"]["timestamp"] == datetime(2026, 11, 9, 9, 55, 0, tzinfo=timezone.utc)  # 15:25 IST
+
+    # Mid-interval subscription start marks first forming bar PARTIAL_MID_INTERVAL (not VALID)
+    agg_mid = LiveCandleAggregator(enforce_mid_interval_guard=True)
+    t_mid = datetime(2026, 11, 9, 4, 2, 30, tzinfo=timezone.utc)  # 09:32:30 IST (2m30s into 09:30 bar)
+    agg_mid.add_tick("NSE:NIFTY50-INDEX", t_mid, 24000.0, volume=10, received_at=t_mid)
+    mid_bar = agg_mid.add_tick("NSE:NIFTY50-INDEX", t_mid + timedelta(minutes=5), 24010.0, volume=10, received_at=t_mid + timedelta(minutes=5))
+    assert mid_bar is not None
+    assert mid_bar["completed"] is False
+    assert mid_bar["quality_status"] == "PARTIAL_MID_INTERVAL"
 
     # Disconnected interval marks overlapping 5m bar PARTIAL_GAP and excludes from VALID
     agg_gap = LiveCandleAggregator()
@@ -309,9 +319,29 @@ def test_ws_budget_same_second_ticks_candle_boundaries_and_gaps():
 
     db = TestSessionLocal()
     try:
+        # Ensure an option instrument exists in test DB for same-second OptionQuote persistence test
+        opt_inst = db.query(Instrument).filter(Instrument.symbol == "NSE:NIFTY26NOV24000CE").first()
+        if opt_inst is None:
+            opt_inst = Instrument(
+                provider="fyers",
+                provider_instrument_id="NSE:NIFTY26NOV24000CE",
+                exchange="NSE",
+                underlying="NIFTY",
+                symbol="NSE:NIFTY26NOV24000CE",
+                instrument_type="OPTION",
+                option_type="CE",
+                strike_price=24000,
+                expiry_date=date(2026, 11, 12),
+                lot_size=75,
+                metadata_source="test_seed",
+            )
+            db.add(opt_inst)
+            db.commit()
+            db.refresh(opt_inst)
+
         bad_q = record_live_option_quote(
             db,
-            instrument_id=1,
+            instrument_id=opt_inst.id,
             exchange_timestamp=t1,
             available_at=t1,
             ltp=150.0,
@@ -323,6 +353,57 @@ def test_ws_budget_same_second_ticks_candle_boundaries_and_gaps():
             open_interest=1000,
         )
         assert bad_q["recorded"] is False
+
+        # Clean any prior test quotes for this timestamp so test is repeatable
+        db.query(OptionQuote).filter(OptionQuote.instrument_id == opt_inst.id, OptionQuote.exchange_timestamp == t1).delete()
+        db.commit()
+
+        # Two distinct genuine same-second option quotes MUST BOTH persist; exact replay deduplicated
+        q1 = record_live_option_quote(
+            db,
+            instrument_id=opt_inst.id,
+            exchange_timestamp=t1,
+            available_at=t1,
+            ltp=150.0,
+            bid_price=149.5,
+            ask_price=150.5,
+            bid_quantity=75,
+            ask_quantity=75,
+            volume=100,
+            open_interest=1000,
+            local_sequence=1,
+        )
+        q2 = record_live_option_quote(
+            db,
+            instrument_id=opt_inst.id,
+            exchange_timestamp=t1,
+            available_at=t1,
+            ltp=151.0,
+            bid_price=150.5,
+            ask_price=151.5,
+            bid_quantity=150,
+            ask_quantity=75,
+            volume=175,
+            open_interest=1000,
+            local_sequence=2,
+        )
+        q2_dup = record_live_option_quote(
+            db,
+            instrument_id=opt_inst.id,
+            exchange_timestamp=t1,
+            available_at=t1,
+            ltp=151.0,
+            bid_price=150.5,
+            ask_price=151.5,
+            bid_quantity=150,
+            ask_quantity=75,
+            volume=175,
+            open_interest=1000,
+            local_sequence=3,
+        )
+        assert q1["recorded"] is True and q1["inserted"] is True
+        assert q2["recorded"] is True and q2["inserted"] is True
+        assert q2_dup["recorded"] is True and q2_dup["duplicate"] is True and q2_dup["inserted"] is False
 
         cp = record_expired_option_checkpoint(
             db, expiry_date=date(2026, 11, 12), symbol="NSE:NIFTY26NOV24000CE", payload_bytes=b"sample", requests_used=1

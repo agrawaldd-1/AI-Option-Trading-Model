@@ -410,3 +410,13 @@
   - Fixed `LiveTickProcessor` to accept distinct genuine same-second ticks, preserve local receive ordering, handle sub-second clock skew causally, and initialize cumulative volume cleanly on connect/reconnect/session rollover
   - Enforced `15:30` IST boundary guard, disconnect/gap interval marking (`PARTIAL_GAP`), and `reconcile_live_candles_with_historical` in `LiveCandleAggregator`
   - Added `sync_option_chain_contracts` (`/options-chain-v3`), isolated `nifty_options_test` database for mocked tests, quarantined prior mock test candles as `UNVERIFIED_TEST_ARTIFACT`, and kept `LIVE_PIPELINE_INFERENCE_ENABLED=false`
+
+
+## Phase 14.3.1 — Operational SDK Worker Integration & Data Integrity Hardening
+- **Base Commit**: `6b84f39e7c6384037f7da402f65269eb2adf49c5`
+- **Database Migration**: `20261223_0018_phase14_3_1_option_quote_provenance.py` (added `event_uid`, `received_at`, `local_sequence`, `provider_sequence` to `option_quotes`, backfilled 2,438 legacy rows, replaced `uq_oq_inst_ts_src` with `uq_oq_event_uid`)
+- **Implemented**:
+  - Updated `LiveIngestionWorkerManager._run_loop` to start `FyersDataSocket` via `start_sdk_stream`, require genuine auth/subscription acks before `STREAMING`, and handle bounded reconnects, token expiry/revocation, stale feed, overflow gaps, and session-end finalization
+  - Added mid-interval guard (`PARTIAL_MID_INTERVAL`) and independent O/H/L/C/V historical reconciliation in `candle_aggregator.py`
+  - Fixed `check_historical_execution_data_readiness` in `data_loader.py` to require `>= 80%` session coverage and causal entry/exit quote timestamps before `READY_FOR_HISTORICAL_BACKTEST`, restoring strict assertion in `test_phase13_backtesting.py`
+  - Verified live operational worker (`live_9cd3eff1e590`) during market hours: `STREAMING` with 329 events and 126 persisted `OptionQuote` rows, followed by clean `DISCONNECTED` shutdown

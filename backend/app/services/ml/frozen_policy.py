@@ -90,13 +90,14 @@ def check_independent_holdout_readiness(
         candle_rows = db.execute(
             select(
                 ist_date.label("sess_date"),
-                func.count(MarketCandle.id).label("bar_cnt"),
+                func.count(func.distinct(MarketCandle.timestamp)).label("bar_cnt"),
                 func.max(MarketCandle.timestamp).label("max_ts"),
             )
             .where(
                 MarketCandle.instrument_id == inst.id,
                 MarketCandle.timeframe == "5m",
                 MarketCandle.quality_status == "VALID",
+                MarketCandle.source_version.notin_(("UNVERIFIED_TEST_ARTIFACT", "test_seed", "FYERS_LIVE_V3_DIAG")),
                 MarketCandle.timestamp > cutoff_utc,
             )
             .group_by(ist_date)

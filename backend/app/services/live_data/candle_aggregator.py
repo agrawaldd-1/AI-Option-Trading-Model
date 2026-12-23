@@ -17,13 +17,17 @@ IST = ZoneInfo("Asia/Kolkata")
 class LiveCandleAggregator:
     """
     Maintains separate forming and completed 5m candle states using NSE session alignment.
-    Prevents 15:30 IST boundary from creating an extra invalid 5m candle, and marks
-    intervals with disconnects/gaps as partial rather than VALID complete candles.
+    - Prevents 15:30 IST boundary from creating an extra invalid 5m candle.
+    - Marks mid-interval subscription starts and disconnected/gap intervals as partial
+      (`PARTIAL_MID_INTERVAL` / `PARTIAL_GAP`) rather than `VALID` complete candles.
+    - Preserves missing volume as unavailable (`volume_available=False`) rather than fabricated zero.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, enforce_mid_interval_guard: bool = True) -> None:
         self.forming: dict[str, dict[str, Any]] = {}
         self.completed: list[dict[str, Any]] = []
+        self._seen_symbols: set[str] = set()
+        self._enforce_mid_interval_guard = enforce_mid_interval_guard
         self._disconnected_windows: dict[str, list[tuple[datetime, datetime]]] = {}
 
     def mark_interval_disconnected(self, symbol: str, gap_start: datetime, gap_end: datetime) -> None:
@@ -31,7 +35,7 @@ class LiveCandleAggregator:
 
     def _overlaps_disconnect(self, symbol: str, bar_start: datetime, bar_end: datetime) -> bool:
         for gs, ge in self._disconnected_windows.get(symbol, []):
-            if gs < bar_end and ge > bar_start:
+            if gs <= bar_end and ge >= bar_start:
                 return True
         return False
 
@@ -40,7 +44,7 @@ class LiveCandleAggregator:
         symbol: str,
         exchange_ts: datetime,
         price: float,
-        volume: int | None = 0,
+        volume: int | None = None,
         *,
         received_at: datetime | None = None,
         open_interest: int | None = None,
@@ -53,7 +57,6 @@ class LiveCandleAggregator:
         if not is_nse_trading_day(ist_dt.date()):
             return None
         t_ist = ist_dt.time()
-        # Reject before 09:15 or after 15:30; at exact 15:30:00 clamp into the 15:25 bucket so no 15:30 bar is created
         if t_ist < time(9, 15) or t_ist > time(15, 30):
             return None
         if t_ist == time(15, 30):
@@ -63,20 +66,36 @@ class LiveCandleAggregator:
             bucket_start_ist = ist_dt.replace(minute=bucket_min, second=0, microsecond=0)
         bucket_start_utc = bucket_start_ist.astimezone(timezone.utc)
 
+        is_first_for_symbol = symbol not in self._seen_symbols
+        self._seen_symbols.add(symbol)
+        started_mid_interval = False
+        if self._enforce_mid_interval_guard and is_first_for_symbol:
+            # Mid-interval if first tick arrives > 60s into a 5m bucket (except 09:15 session open)
+            if (ex - bucket_start_utc).total_seconds() > 60.0:
+                started_mid_interval = True
+
         cur = self.forming.get(symbol)
         completed_bar: dict[str, Any] | None = None
         if cur is not None and cur["timestamp"] < bucket_start_utc:
             bar_close = cur["timestamp"] + timedelta(minutes=5)
             has_gap = self._overlaps_disconnect(symbol, cur["timestamp"], bar_close)
-            cur["completed"] = not has_gap
-            cur["quality_status"] = "PARTIAL_GAP" if has_gap else "VALID"
+            is_mid = bool(cur.get("mid_interval_start"))
+            if has_gap:
+                cur["completed"] = False
+                cur["quality_status"] = "PARTIAL_GAP"
+            elif is_mid:
+                cur["completed"] = False
+                cur["quality_status"] = "PARTIAL_MID_INTERVAL"
+            else:
+                cur["completed"] = True
+                cur["quality_status"] = "VALID"
+            cur["finalized_at"] = rec
             cur["available_at"] = max(bar_close, cur.get("last_received_at", bar_close))
             if cur["completed"]:
                 self.completed.append(cur)
             completed_bar = cur
             cur = None
 
-        inc_vol = max(0, int(volume)) if volume is not None else 0
         if cur is None:
             self.forming[symbol] = {
                 "symbol": symbol,
@@ -86,9 +105,11 @@ class LiveCandleAggregator:
                 "high": float(price),
                 "low": float(price),
                 "close": float(price),
-                "volume": inc_vol,
+                "volume": max(0, int(volume)) if volume is not None else 0,
+                "volume_available": volume is not None,
                 "open_interest": open_interest,
                 "last_received_at": rec,
+                "mid_interval_start": started_mid_interval,
                 "completed": False,
                 "quality_status": "FORMING",
             }
@@ -96,7 +117,9 @@ class LiveCandleAggregator:
             cur["high"] = max(cur["high"], float(price))
             cur["low"] = min(cur["low"], float(price))
             cur["close"] = float(price)
-            cur["volume"] += inc_vol
+            if volume is not None:
+                cur["volume"] += max(0, int(volume))
+                cur["volume_available"] = True
             if open_interest is not None:
                 cur["open_interest"] = open_interest
             cur["last_received_at"] = max(cur["last_received_at"], rec)
@@ -116,12 +139,21 @@ class LiveCandleAggregator:
         self.forming.pop(symbol)
         bar_close = cur["timestamp"] + timedelta(minutes=5)
         has_gap = self._overlaps_disconnect(symbol, cur["timestamp"], bar_close)
-        cur["completed"] = not has_gap
-        cur["quality_status"] = "PARTIAL_GAP" if has_gap else "VALID"
+        is_mid = bool(cur.get("mid_interval_start"))
+        if has_gap:
+            cur["completed"] = False
+            cur["quality_status"] = "PARTIAL_GAP"
+        elif is_mid:
+            cur["completed"] = False
+            cur["quality_status"] = "PARTIAL_MID_INTERVAL"
+        else:
+            cur["completed"] = True
+            cur["quality_status"] = "VALID"
         session_close_utc = datetime.combine(session_date_ist, time(15, 30), tzinfo=IST).astimezone(timezone.utc)
         ref = finalized_at or datetime.now(timezone.utc)
         if ref.tzinfo is None:
             ref = ref.replace(tzinfo=timezone.utc)
+        cur["finalized_at"] = ref
         cur["available_at"] = max(bar_close, session_close_utc, cur.get("last_received_at", ref))
         if cur["completed"]:
             self.completed.append(cur)
@@ -192,6 +224,7 @@ def aggregate_higher_timeframes_from_5m(
         max_avail = max(
             [b_close] + [g["available_at"] for g in ordered if g.get("available_at") is not None]
         )
+        vol_avail = any(g.get("volume_available", False) for g in ordered)
         out.append(
             {
                 "symbol": sym,
@@ -202,7 +235,8 @@ def aggregate_higher_timeframes_from_5m(
                 "high": max(float(g["high"]) for g in ordered),
                 "low": min(float(g["low"]) for g in ordered),
                 "close": float(ordered[-1]["close"]),
-                "volume": sum(int(g.get("volume", 0)) for g in ordered),
+                "volume": sum(int(g.get("volume", 0)) for g in ordered) if vol_avail else 0,
+                "volume_available": vol_avail,
                 "open_interest": ordered[-1].get("open_interest"),
                 "completed": True,
                 "quality_status": "VALID",
@@ -255,7 +289,7 @@ def reconcile_live_candles_with_historical(
     symbol: str,
     session_date_ist: date,
 ) -> dict[str, Any]:
-    """Reconcile completed live 5m OHLC candles against genuine FYERS historical candles."""
+    """Reconcile completed live 5m O/H/L/C/V independently against genuine FYERS historical candles."""
     hist_res = provider.get_historical_candles(
         symbol=symbol,
         timeframe="5m",
@@ -264,8 +298,10 @@ def reconcile_live_candles_with_historical(
     )
     hist_by_ts = {c.timestamp: c for c in hist_res.items}
     matched = 0
-    max_close_diff = 0.0
+    max_diffs = {"open": 0.0, "high": 0.0, "low": 0.0, "close": 0.0}
+    volume_diffs: list[dict[str, Any]] = []
     mismatches: list[dict[str, Any]] = []
+
     for lb in live_bars:
         if lb.get("symbol") != symbol or not lb.get("completed"):
             continue
@@ -273,15 +309,26 @@ def reconcile_live_candles_with_historical(
         if hb is None:
             continue
         matched += 1
+        o_diff = abs(float(lb["open"]) - float(hb.open))
+        h_diff = abs(float(lb["high"]) - float(hb.high))
+        l_diff = abs(float(lb["low"]) - float(hb.low))
         c_diff = abs(float(lb["close"]) - float(hb.close))
-        max_close_diff = max(max_close_diff, c_diff)
-        if c_diff > 1e-2:
+        max_diffs["open"] = max(max_diffs["open"], o_diff)
+        max_diffs["high"] = max(max_diffs["high"], h_diff)
+        max_diffs["low"] = max(max_diffs["low"], l_diff)
+        max_diffs["close"] = max(max_diffs["close"], c_diff)
+        if lb.get("volume_available") and hb.volume is not None:
+            v_diff = int(lb.get("volume", 0)) - int(hb.volume)
+            if v_diff != 0:
+                volume_diffs.append({"timestamp": lb["timestamp"].isoformat(), "live_vol": lb.get("volume"), "hist_vol": hb.volume, "diff": v_diff})
+        if max(o_diff, h_diff, l_diff, c_diff) > 1e-2:
             mismatches.append(
                 {
                     "timestamp": lb["timestamp"].isoformat(),
-                    "live_close": float(lb["close"]),
-                    "hist_close": float(hb.close),
-                    "diff": round(c_diff, 4),
+                    "open_diff": round(o_diff, 4),
+                    "high_diff": round(h_diff, 4),
+                    "low_diff": round(l_diff, 4),
+                    "close_diff": round(c_diff, 4),
                 }
             )
     return {
@@ -290,6 +337,10 @@ def reconcile_live_candles_with_historical(
         "live_completed_count": len([b for b in live_bars if b.get("symbol") == symbol and b.get("completed")]),
         "historical_count": len(hist_res.items),
         "matched_count": matched,
-        "max_close_diff": round(max_close_diff, 4),
+        "max_open_diff": round(max_diffs["open"], 4),
+        "max_high_diff": round(max_diffs["high"], 4),
+        "max_low_diff": round(max_diffs["low"], 4),
+        "max_close_diff": round(max_diffs["close"], 4),
+        "volume_diffs_count": len(volume_diffs),
         "mismatches": mismatches,
     }

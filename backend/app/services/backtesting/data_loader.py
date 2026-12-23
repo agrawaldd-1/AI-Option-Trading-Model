@@ -118,6 +118,8 @@ def check_historical_execution_data_readiness(
             select(func.count(OptionQuote.id)).where(
                 OptionQuote.bid_price.is_not(None),
                 OptionQuote.ask_price.is_not(None),
+                OptionQuote.bid_price > 0,
+                OptionQuote.ask_price >= OptionQuote.bid_price,
                 OptionQuote.bid_quantity > 0,
                 OptionQuote.ask_quantity > 0,
                 OptionQuote.exchange_timestamp.is_not(None),
@@ -125,7 +127,49 @@ def check_historical_execution_data_readiness(
         ).scalar_one()
     )
 
-    status = "READY_FOR_HISTORICAL_BACKTEST" if intraday_exec_quotes_count > 0 else "INSUFFICIENT_EXECUTION_DATA"
+    # Count sessions with causal entry/exit quote availability (>= 2 distinct timestamps) and verified contract metadata
+    causal_sess_rows = db.execute(
+        select(
+            func.date(OptionQuote.exchange_timestamp).label("q_date"),
+            func.count(func.distinct(OptionQuote.exchange_timestamp)).label("ts_cnt"),
+        )
+        .join(Instrument, Instrument.id == OptionQuote.instrument_id)
+        .where(
+            OptionQuote.bid_price.is_not(None),
+            OptionQuote.ask_price.is_not(None),
+            OptionQuote.bid_price > 0,
+            OptionQuote.ask_price >= OptionQuote.bid_price,
+            OptionQuote.bid_quantity > 0,
+            OptionQuote.ask_quantity > 0,
+            OptionQuote.exchange_timestamp.is_not(None),
+            Instrument.expiry_date.is_not(None),
+            Instrument.strike_price.is_not(None),
+            Instrument.option_type.in_(("CE", "PE")),
+            Instrument.lot_size.is_not(None),
+            Instrument.lot_size > 0,
+        )
+        .group_by(func.date(OptionQuote.exchange_timestamp))
+    ).all()
+    causal_entry_exit_sessions = sum(1 for r in causal_sess_rows if int(r.ts_cnt) >= 2)
+    session_cov = round(intraday_sessions / max(nifty_sessions, 1), 4)
+
+    is_ready = (
+        intraday_exec_quotes_count > 0
+        and liquidity_covered_count > 0
+        and eod_snapshots_v101 > 0
+        and causal_entry_exit_sessions > 0
+        and session_cov >= 0.80
+    )
+    status = "READY_FOR_HISTORICAL_BACKTEST" if is_ready else "INSUFFICIENT_EXECUTION_DATA"
+    missing: list[str] = []
+    if not is_ready:
+        if session_cov < 0.80:
+            missing.append(
+                f"Historical session coverage {session_cov:.4f} ({intraday_sessions}/{nifty_sessions} sessions) below 0.80 threshold"
+            )
+        if liquidity_covered_count == 0 or causal_entry_exit_sessions == 0:
+            missing.append("Genuine historical intraday CE/PE bid/ask quotes with causal entry/exit timestamps and verified lot_size")
+
     return {
         "historical_backtest_status": status,
         "options_profitability_claimed": False,
@@ -137,14 +181,10 @@ def check_historical_execution_data_readiness(
         "eod_contract_rows_v101_count": eod_contracts_total,
         "intraday_executable_option_quotes_count": intraday_exec_quotes_count,
         "liquidity_covered_quotes_count": liquidity_covered_count,
+        "causal_entry_exit_sessions": causal_entry_exit_sessions,
         "metadata_provenance_verified": eod_snapshots_v101 > 0,
-        "per_session_intraday_execution_coverage": round(intraday_sessions / max(nifty_sessions, 1), 4),
-        "missing_requirements": []
-        if intraday_exec_quotes_count > 0
-        else [
-            "Genuine historical intraday CE/PE bid/ask quotes and quote_timestamp availability",
-            "Verified historical effective-dated NIFTY lot sizes",
-        ],
+        "per_session_intraday_execution_coverage": session_cov,
+        "missing_requirements": missing,
         "research_only": True,
         "execution_authorized": False,
     }

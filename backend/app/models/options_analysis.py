@@ -80,17 +80,22 @@ class OptionChainSnapshot(Base):
 
 
 class OptionQuote(Base):
-    """Schema-ready table for future live option quote snapshots (empty in offline EOD mode)."""
+    """Intraday option quote snapshots with durable event identity and causal provenance."""
 
     __tablename__ = "option_quotes"
     __table_args__ = (
-        UniqueConstraint("instrument_id", "exchange_timestamp", "data_source", name="uq_oq_inst_ts_src"),
+        UniqueConstraint("instrument_id", "event_uid", "data_source", name="uq_oq_event_uid"),
+        Index("ix_oq_inst_exch_ts", "instrument_id", "exchange_timestamp"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     instrument_id: Mapped[int] = mapped_column(Integer, ForeignKey("instruments.id", ondelete="CASCADE"), nullable=False)
+    event_uid: Mapped[str] = mapped_column(String(64), nullable=False)
     exchange_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    local_sequence: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    provider_sequence: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     last_traded_price: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
     bid_price: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
     ask_price: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)

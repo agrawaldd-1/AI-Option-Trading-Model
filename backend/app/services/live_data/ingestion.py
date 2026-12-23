@@ -1,8 +1,9 @@
-import asyncio
 import threading
+import time as pytime
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -15,45 +16,56 @@ from app.models.live_data import LiveFeedHealth, LiveIngestionJob, WebSocketSess
 from app.models.market_candle import MarketCandle
 from app.services.broker.fyers.authentication import get_auth_status
 from app.services.broker.fyers.client import get_fyers_client
+from app.services.broker.fyers.token_manager import get_active_token_session
 from app.services.broker.fyers.websocket_client import ReadOnlyFyersWSClient
 from app.services.live_data.candle_aggregator import (
     LiveCandleAggregator,
     aggregate_higher_timeframes_from_5m,
     persist_completed_candle,
 )
+from app.services.live_data.gap_recovery import record_detected_gap, recover_gaps_from_provider
 from app.services.live_data.option_recorder import record_live_option_quote
 from app.services.live_data.tick_processor import LiveTickProcessor
 
+IST = ZoneInfo("Asia/Kolkata")
+
 
 class LiveIngestionWorkerManager:
-    """Managed background WebSocket ingestion worker with concurrent-job protection."""
+    """
+    Managed background WebSocket ingestion worker backed by the official
+    FyersDataSocket SDK callback path, with concurrent-job protection,
+    ack verification, bounded reconnects, token expiry/revocation checks,
+    stale-feed detection, and session-end finalization.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._active_job_uid: str | None = None
+        self._active_settings: Settings | None = None
 
     def is_running(self) -> bool:
         with self._lock:
             return self._thread is not None and self._thread.is_alive()
 
-    def start_background(self, job_uid: str, symbols: list[str]) -> bool:
+    def start_background(self, job_uid: str, symbols: list[str], settings: Settings | None = None) -> bool:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return False
             self._stop_event.clear()
             self._active_job_uid = job_uid
+            self._active_settings = settings
             self._thread = threading.Thread(
                 target=self._run_loop,
-                args=(job_uid, symbols),
+                args=(job_uid, symbols, settings),
                 daemon=True,
                 name=f"live-ingestion-{job_uid}",
             )
             self._thread.start()
             return True
 
-    def stop_background(self, timeout_sec: float = 2.0) -> None:
+    def stop_background(self, timeout_sec: float = 5.0) -> None:
         with self._lock:
             self._stop_event.set()
             t = self._thread
@@ -63,19 +75,125 @@ class LiveIngestionWorkerManager:
             self._thread = None
             self._active_job_uid = None
 
-    def _run_loop(self, job_uid: str, symbols: list[str]) -> None:
+    def _run_loop(self, job_uid: str, symbols: list[str], settings: Settings | None = None) -> None:
         db = SessionLocal()
-        ws_client = ReadOnlyFyersWSClient(db=db)
+        s = settings or get_settings()
+        ws_client = ReadOnlyFyersWSClient(max_queue_size=10000, db=db, settings=s)
         tick_proc = LiveTickProcessor()
         agg = LiveCandleAggregator()
+        ws_sess: WebSocketSessionRecord | None = None
+        max_reconnects = 5
+        stale_sec = 45.0
+
         try:
-            asyncio.run(self._async_stream(db, job_uid, symbols, ws_client, tick_proc, agg))
+            ws_client.start_sdk_stream(symbols, data_type="SymbolUpdate")
+            # Wait up to 15s for genuine auth + subscription acknowledgements before reporting STREAMING
+            ack_deadline = pytime.monotonic() + 15.0
+            while pytime.monotonic() < ack_deadline and not self._stop_event.is_set():
+                if ws_client.auth_acknowledged and ws_client.subscription_acknowledged:
+                    break
+                if ws_client.sdk_errors:
+                    raise RuntimeError(f"SDK_HANDSHAKE_ERROR:{ws_client.sdk_errors[-1]}")
+                pytime.sleep(0.1)
+
+            if not (ws_client.auth_acknowledged and ws_client.subscription_acknowledged):
+                raise TimeoutError("FYERS_SDK_ACK_TIMEOUT")
+
+            ws_sess = WebSocketSessionRecord(
+                session_uid=f"ws_{uuid.uuid4().hex[:12]}",
+                status="STREAMING",
+                subscribed_symbols_json=symbols,
+                started_at=datetime.now(timezone.utc),
+            )
+            db.add(ws_sess)
+            db.add(
+                LiveFeedHealth(
+                    provider="fyers",
+                    feed_status="STREAMING",
+                    ws_connected=True,
+                    recorded_at=datetime.now(timezone.utc),
+                )
+            )
+            db.commit()
+
+            last_overflow_seen = 0
+            while not self._stop_event.is_set():
+                # 1. Token expiry/revocation check
+                if get_active_token_session(db) is None and not s.FYERS_ACCESS_TOKEN.strip():
+                    job = db.execute(select(LiveIngestionJob).where(LiveIngestionJob.job_uid == job_uid)).scalar_one_or_none()
+                    if job is not None and job.status == "RUNNING":
+                        job.status = "STOPPED"
+                        job.error_details = "TOKEN_EXPIRED_OR_REVOKED"
+                        job.completed_at = datetime.now(timezone.utc)
+                        db.commit()
+                    break
+
+                # 2. Drain callback-driven queue
+                if ws_client.queue_depth() > 0:
+                    process_queued_ticks(
+                        db,
+                        job_uid=job_uid,
+                        ws_client=ws_client,
+                        tick_proc=tick_proc,
+                        agg=agg,
+                        ws_sess=ws_sess,
+                    )
+                else:
+                    pytime.sleep(0.1)
+
+                # 3. Overflow -> mark candle gap
+                if ws_client.overflow_count > last_overflow_seen:
+                    last_overflow_seen = ws_client.overflow_count
+                    now_utc = datetime.now(timezone.utc)
+                    for sym in symbols:
+                        agg.mark_interval_disconnected(sym, now_utc - timedelta(seconds=5), now_utc)
+                        record_detected_gap(db, instrument_symbol=sym, timeframe="5m", gap_start=now_utc - timedelta(seconds=5), gap_end=now_utc)
+
+                # 4. Stale feed / disconnect detection -> bounded reconnect + volume baseline reset
+                now_utc = datetime.now(timezone.utc)
+                stale = (
+                    ws_client.last_heartbeat_at is not None
+                    and (now_utc - ws_client.last_heartbeat_at).total_seconds() > stale_sec
+                )
+                if not ws_client.connected or ws_client.sdk_errors or stale:
+                    if ws_client.reconnect_count >= max_reconnects:
+                        raise RuntimeError("MAX_RECONNECTS_EXCEEDED")
+                    gap_start = ws_client.last_heartbeat_at or now_utc
+                    for sym in symbols:
+                        agg.mark_interval_disconnected(sym, gap_start, now_utc)
+                        record_detected_gap(db, instrument_symbol=sym, timeframe="5m", gap_start=gap_start, gap_end=now_utc)
+                    tick_proc.reset_volume_baseline()
+                    delay = ws_client.next_reconnect_delay()
+                    pytime.sleep(min(delay, 5.0))
+                    ws_client.sdk_errors.clear()
+                    ws_client.reconnect_count += 1
+                    try:
+                        if ws_client._ws._sdk_socket is not None:
+                            ws_client._ws._sdk_socket.close_connection()
+                    except Exception:
+                        pass
+                    ws_client.start_sdk_stream(symbols, data_type="SymbolUpdate")
+                    ws_sess.status = "RECONNECTED"
+                    db.commit()
+                    try:
+                        recover_gaps_from_provider(db, provider=get_fyers_client(db=db, settings=s))
+                    except Exception:
+                        pass
+
+                # 5. Session-end finalization at >= 15:30 IST
+                ist_now = now_utc.astimezone(IST)
+                if ist_now.time() >= time(15, 30):
+                    for sym in symbols:
+                        fin = agg.finalize_session_end(sym, ist_now.date(), finalized_at=now_utc)
+                        if fin is not None and fin.get("completed"):
+                            persist_completed_candle(db, fin)
+
         except Exception as exc:
             job = db.execute(select(LiveIngestionJob).where(LiveIngestionJob.job_uid == job_uid)).scalar_one_or_none()
             now = datetime.now(timezone.utc)
             if job is not None and job.status == "RUNNING":
                 job.status = "FAILED"
-                job.error_details = f"WORKER_ERROR:{exc.__class__.__name__}"
+                job.error_details = f"WORKER_ERROR:{exc}"
                 job.completed_at = now
             db.add(
                 LiveFeedHealth(
@@ -88,93 +206,16 @@ class LiveIngestionWorkerManager:
             )
             db.commit()
         finally:
-            db.close()
-
-    async def _async_stream(
-        self,
-        db: Session,
-        job_uid: str,
-        symbols: list[str],
-        ws_client: ReadOnlyFyersWSClient,
-        tick_proc: LiveTickProcessor,
-        agg: LiveCandleAggregator,
-    ) -> None:
-        await ws_client.connect_and_subscribe(symbols)
-        ws_sess = WebSocketSessionRecord(
-            session_uid=f"ws_{uuid.uuid4().hex[:12]}",
-            status="CONNECTED",
-            subscribed_symbols_json=symbols,
-            started_at=datetime.now(timezone.utc),
-        )
-        db.add(ws_sess)
-        db.add(
-            LiveFeedHealth(
-                provider="fyers",
-                feed_status="STREAMING",
-                ws_connected=True,
-                recorded_at=datetime.now(timezone.utc),
-            )
-        )
-        db.commit()
-
-        max_heartbeat_staleness_sec = 45.0
-        while not self._stop_event.is_set():
-            # Enforce token expiry/revocation in streaming loop
-            from app.services.broker.fyers.token_manager import get_active_token_session
-            from app.services.live_data.gap_recovery import record_detected_gap, recover_gaps_from_provider
-
-            if get_active_token_session(db) is None and not self._settings_env_token():
-                job = db.execute(select(LiveIngestionJob).where(LiveIngestionJob.job_uid == job_uid)).scalar_one_or_none()
-                if job is not None and job.status == "RUNNING":
-                    job.status = "STOPPED"
-                    job.error_details = "TOKEN_EXPIRED_OR_REVOKED"
-                    job.completed_at = datetime.now(timezone.utc)
-                    db.commit()
-                break
-
             try:
-                batch = await ws_client._ws.receive_sample_ticks(count=1, timeout_seconds=1.0)
-                for msg in batch:
-                    if msg.get("s") == "ok" or msg.get("type") == "sub_ack":
-                        ws_client.record_subscription_ack(msg)
-                    else:
-                        ws_client.record_heartbeat()
-                        ws_client.enqueue_tick(msg)
-                process_queued_ticks(db, job_uid=job_uid, ws_client=ws_client, tick_proc=tick_proc, agg=agg, ws_sess=ws_sess)
-            except asyncio.TimeoutError:
-                now = datetime.now(timezone.utc)
-                job = db.execute(select(LiveIngestionJob).where(LiveIngestionJob.job_uid == job_uid)).scalar_one_or_none()
-                if job is not None:
-                    job.last_heartbeat_at = now
-                    db.commit()
-                if (
-                    ws_client.last_heartbeat_at is not None
-                    and (now - ws_client.last_heartbeat_at).total_seconds() > max_heartbeat_staleness_sec
-                ):
-                    await ws_client.reconnect_and_resubscribe()
-                continue
-            except Exception as ws_exc:
-                gap_start = ws_client.last_heartbeat_at or datetime.now(timezone.utc)
-                gap_end = datetime.now(timezone.utc)
-                for sym in symbols:
-                    record_detected_gap(db, instrument_symbol=sym, timeframe="5m", gap_start=gap_start, gap_end=gap_end)
-                delay = ws_client.next_reconnect_delay()
-                await asyncio.sleep(min(delay, 5.0))
-                await ws_client.reconnect_and_resubscribe()
-                try:
-                    recover_gaps_from_provider(db, provider=get_fyers_client(db=db))
-                except Exception:
-                    pass
-                ws_sess.status = "RECONNECTED"
+                if ws_client._ws._sdk_socket is not None:
+                    ws_client._ws._sdk_socket.close_connection()
+            except Exception:
+                pass
+            if ws_sess is not None:
+                ws_sess.status = "CLOSED"
+                ws_sess.ended_at = datetime.now(timezone.utc)
                 db.commit()
-        await ws_client.close()
-        ws_sess.status = "CLOSED"
-        ws_sess.ended_at = datetime.now(timezone.utc)
-        db.commit()
-
-    @staticmethod
-    def _settings_env_token() -> bool:
-        return bool(get_settings().FYERS_ACCESS_TOKEN.strip())
+            db.close()
 
 
 _WORKER_MANAGER = LiveIngestionWorkerManager()
@@ -192,8 +233,11 @@ def process_queued_ticks(
     """Process all queued ticks deterministically into completed candles and option quotes."""
     job = db.execute(select(LiveIngestionJob).where(LiveIngestionJob.job_uid == job_uid)).scalar_one()
     events = 0
+    accepted = 0
     candles = 0
-    quotes = 0
+    quotes_inserted = 0
+    quotes_dup = 0
+    quotes_rejected = 0
     last_event_ts: datetime | None = None
 
     while True:
@@ -221,9 +265,11 @@ def process_queued_ticks(
             bid_quantity=raw.get("bid_quantity"),
             ask_quantity=raw.get("ask_quantity"),
             open_interest=raw.get("oi"),
+            provider_sequence=raw.get("provider_sequence"),
         )
         if not res["accepted"]:
             continue
+        accepted += 1
         last_event_ts = res["received_at"]
 
         completed_5m = agg.add_tick(
@@ -261,14 +307,20 @@ def process_queued_ticks(
                     volume=raw.get("volume"),
                     open_interest=raw.get("oi"),
                     received_at=res["received_at"],
+                    local_sequence=res.get("local_sequence"),
+                    provider_sequence=res.get("provider_sequence"),
                 )
-                if q_res.get("recorded") and q_res.get("inserted"):
-                    quotes += 1
+                if q_res.get("inserted"):
+                    quotes_inserted += 1
+                elif q_res.get("duplicate"):
+                    quotes_dup += 1
+                elif q_res.get("rejected"):
+                    quotes_rejected += 1
 
     now = datetime.now(timezone.utc)
     job.events_received += events
     job.candles_persisted += candles
-    job.quotes_persisted += quotes
+    job.quotes_persisted += quotes_inserted
     job.queue_overflow_count = ws_client.overflow_count
     job.last_heartbeat_at = now
     if ws_sess is not None:
@@ -280,7 +332,7 @@ def process_queued_ticks(
         db.add(
             LiveFeedHealth(
                 provider="fyers",
-                feed_status="STREAMING",
+                feed_status="STREAMING" if ws_client.connected else "CONNECTING",
                 ws_connected=ws_client.connected,
                 last_event_at=last_event_ts,
                 delay_seconds=delay,
@@ -289,7 +341,15 @@ def process_queued_ticks(
             )
         )
     db.commit()
-    return {"events": events, "candles": candles, "quotes": quotes, "overflows": ws_client.overflow_count}
+    return {
+        "events": events,
+        "accepted": accepted,
+        "candles": candles,
+        "quotes": quotes_inserted,
+        "quotes_duplicate": quotes_dup,
+        "quotes_rejected": quotes_rejected,
+        "overflows": ws_client.overflow_count,
+    }
 
 
 def start_live_ingestion_job(
@@ -334,7 +394,7 @@ def start_live_ingestion_job(
     db.commit()
 
     if spawn_worker:
-        _WORKER_MANAGER.start_background(job_uid, syms)
+        _WORKER_MANAGER.start_background(job_uid, syms, settings=s)
     return {"started": True, "job_uid": job_uid, "status": "RUNNING", "symbols": syms}
 
 
@@ -414,6 +474,7 @@ def trigger_historical_catchup_sync(
                         provider="fyers",
                         source_version="FYERS_HIST_SYNC_V3",
                         quality_status="VALID",
+                        available_at=c.timestamp + timedelta(minutes=5),
                     )
                     .on_conflict_do_nothing(constraint="uq_market_candles_inst_tf_ts_prov")
                 )
