@@ -911,3 +911,480 @@ def test_persist_completed_candle_returning_and_indiavix_alias():
         assert stored is not None
     finally:
         db.close()
+
+
+def test_e2e_live_pipeline_warmup_late_availability_prefix_invariance_and_missing_inputs():
+    import math
+    from zoneinfo import ZoneInfo
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from app.market_data.services.trading_calendar import is_nse_trading_day
+    from app.models.chart_patterns import DetectedChartPattern
+    from app.models.features import MarketFeature
+    from app.models.market_candle import MarketCandle
+    from app.models.market_structure import StructureStateSnapshot
+    from app.models.ml import MLResearchDecisionLog
+    from app.models.patterns import DetectedPattern
+    from app.models.phase9_intelligence import MarketContextSnapshot, VolatilitySnapshot
+    from app.models.setups import DetectedSetup
+    from app.services.live_data.feature_updates import (
+        ONLINE_FEATURE_SOURCE_IDENTITY,
+        compute_incremental_live_features,
+    )
+    from app.services.live_data.shadow_inference import (
+        EXPECTED_POLICY_VERSION,
+        EXPECTED_PRIMARY_CANDIDATE_UID,
+        EXPECTED_THRESHOLD,
+        run_shadow_ml_inference,
+    )
+    from app.services.live_data.strategy_updates import ONLINE_STRATEGY_DATASET_IDENTITY
+    from app.services.live_data.upstream_pipeline import (
+        LIVE_UPSTREAM_FEATURE_VERSION,
+        initialize_live_upstream_warmup,
+        run_upstream_analysis_for_completed_candle,
+    )
+
+    IST = ZoneInfo("Asia/Kolkata")
+    db = TestSessionLocal()
+    try:
+        inst = db.query(Instrument).filter(Instrument.symbol == "NSE:NIFTY50-INDEX").first()
+        if inst is None:
+            inst = Instrument(
+                provider="fyers",
+                provider_instrument_id="NSE:NIFTY50-INDEX",
+                exchange="NSE",
+                underlying="NIFTY",
+                symbol="NSE:NIFTY50-INDEX",
+                instrument_type="INDEX",
+                lot_size=1,
+                tick_size=0.05,
+                metadata_source="TEST_FIXTURE",
+            )
+            db.add(inst)
+            db.commit()
+            db.refresh(inst)
+
+        vix_inst = db.query(Instrument).filter(Instrument.symbol == "NSE:INDIAVIX").first()
+        if vix_inst is None:
+            vix_inst = Instrument(
+                provider="fyers",
+                provider_instrument_id="NSE:INDIAVIX-INDEX",
+                exchange="NSE",
+                underlying="INDIAVIX",
+                symbol="NSE:INDIAVIX",
+                instrument_type="INDEX",
+                lot_size=1,
+                tick_size=0.01,
+                metadata_source="TEST_FIXTURE",
+            )
+            db.add(vix_inst)
+            db.commit()
+            db.refresh(vix_inst)
+
+        # Clean isolated test DB records so historical-version substitution is impossible
+        for model, filt in [
+            (MarketFeature, MarketFeature.instrument_id == inst.id),
+            (StructureStateSnapshot, StructureStateSnapshot.instrument_id == inst.id),
+            (DetectedPattern, DetectedPattern.instrument_id == inst.id),
+            (DetectedChartPattern, DetectedChartPattern.instrument_id == inst.id),
+            (DetectedSetup, DetectedSetup.instrument_id == inst.id),
+            (VolatilitySnapshot, VolatilitySnapshot.underlying == "NIFTY"),
+            (MarketContextSnapshot, MarketContextSnapshot.underlying == "NIFTY"),
+            (StrategyDecisionLedger, StrategyDecisionLedger.research_profile == ONLINE_STRATEGY_DATASET_IDENTITY),
+            (MLResearchDecisionLog, MLResearchDecisionLog.mode == "LIVE_SHADOW"),
+            (MarketCandle, MarketCandle.instrument_id.in_((inst.id, vix_inst.id))),
+        ]:
+            db.query(model).filter(filt).delete(synchronize_session=False)
+        db.commit()
+
+        # Pick 60 consecutive NSE trading days ending at >= 2026-11-18
+        trading_days = []
+        d = date(2026, 11, 20)
+        while len(trading_days) < 60:
+            if is_nse_trading_day(d):
+                trading_days.append(d)
+            d -= timedelta(days=1)
+        trading_days.reverse()
+        prev_day = trading_days[-2]
+        curr_day = trading_days[-1]
+
+        def _add_bar(inst_id: int, tf: str, ts: datetime, close_dt: datetime, base_p: float, i: int, is_vix: bool = False):
+            osc = (0.04 * (i % 5)) if is_vix else ((i % 7) * 14.0 + i * 0.5)
+            spread = 0.25 if is_vix else 20.0
+            o = round(base_p + osc, 2)
+            c = round(o + (0.05 if is_vix else (6.0 if i % 2 == 0 else -4.0)), 2)
+            h = round(max(o, c) + spread, 2)
+            l = round(min(o, c) - spread, 2)
+            db.execute(
+                pg_insert(MarketCandle)
+                .values(
+                    instrument_id=inst_id,
+                    timeframe=tf,
+                    timestamp=ts,
+                    available_at=close_dt + timedelta(seconds=2),
+                    open=o,
+                    high=h,
+                    low=l,
+                    close=c,
+                    volume=0 if is_vix else (10000 + i * 50),
+                    quality_status="VALID",
+                    provider="fyers",
+                    source_version="FYERS_LIVE_V3",
+                )
+                .on_conflict_do_nothing(constraint="uq_market_candles_inst_tf_ts_prov")
+            )
+
+        # 1D: 59 prior sessions (latest completed session = prev_day, 15:30 IST / 10:00 UTC)
+        for i, td in enumerate(trading_days[:-1]):
+            ts_1d = datetime(td.year, td.month, td.day, 15, 30, tzinfo=IST).astimezone(timezone.utc)
+            _add_bar(inst.id, "1d", ts_1d, ts_1d, 24000.0, i)
+            _add_bar(vix_inst.id, "1d", ts_1d, ts_1d, 13.5, i, is_vix=True)
+
+        # 1H: last 10 sessions (7 bars/day up to prev_day) + 1 completed bar on curr_day (09:15-10:15 IST)
+        h_idx = 0
+        for td in trading_days[-10:-1]:
+            for hr, mn, dur in [(9, 15, 60), (10, 15, 60), (11, 15, 60), (12, 15, 60), (13, 15, 60), (14, 15, 60), (15, 15, 15)]:
+                ts_1h = datetime(td.year, td.month, td.day, hr, mn, tzinfo=IST).astimezone(timezone.utc)
+                _add_bar(inst.id, "1h", ts_1h, ts_1h + timedelta(minutes=dur), 24100.0, h_idx)
+                _add_bar(vix_inst.id, "1h", ts_1h, ts_1h + timedelta(minutes=dur), 13.5, h_idx, is_vix=True)
+                h_idx += 1
+        ts_1h_curr = datetime(curr_day.year, curr_day.month, curr_day.day, 9, 15, tzinfo=IST).astimezone(timezone.utc)
+        _add_bar(inst.id, "1h", ts_1h_curr, ts_1h_curr + timedelta(minutes=60), 24100.0, h_idx)
+        _add_bar(vix_inst.id, "1h", ts_1h_curr, ts_1h_curr + timedelta(minutes=60), 13.5, h_idx, is_vix=True)
+
+        # 15M: 40 bars across prev_day + 5 bars on curr_day (09:15..10:15 IST, last closes at 10:30 IST)
+        m15_idx = 0
+        for td in trading_days[-3:-1]:
+            for k in range(25):
+                ts_15 = datetime(td.year, td.month, td.day, 9, 15, tzinfo=IST).astimezone(timezone.utc) + timedelta(minutes=15 * k)
+                _add_bar(inst.id, "15m", ts_15, ts_15 + timedelta(minutes=15), 24150.0, m15_idx)
+                _add_bar(vix_inst.id, "15m", ts_15, ts_15 + timedelta(minutes=15), 13.5, m15_idx, is_vix=True)
+                m15_idx += 1
+        for k in range(5):
+            ts_15 = datetime(curr_day.year, curr_day.month, curr_day.day, 9, 15, tzinfo=IST).astimezone(timezone.utc) + timedelta(minutes=15 * k)
+            _add_bar(inst.id, "15m", ts_15, ts_15 + timedelta(minutes=15), 24150.0, m15_idx)
+            _add_bar(vix_inst.id, "15m", ts_15, ts_15 + timedelta(minutes=15), 13.5, m15_idx, is_vix=True)
+            m15_idx += 1
+
+        # 5M: 7 prior trading days (spans previous calendar week for PWH/PWL + >= 200 bars for SMA-200) + curr_day (16 bars: 09:15..10:30 IST -> target_ts = 10:30 IST, close = 10:35 IST)
+        m5_idx = 0
+        for td in trading_days[-8:-1]:
+            for k in range(75):
+                ts_5 = datetime(td.year, td.month, td.day, 9, 15, tzinfo=IST).astimezone(timezone.utc) + timedelta(minutes=5 * k)
+                _add_bar(inst.id, "5m", ts_5, ts_5 + timedelta(minutes=5), 24200.0, m5_idx)
+                _add_bar(vix_inst.id, "5m", ts_5, ts_5 + timedelta(minutes=5), 13.5, m5_idx, is_vix=True)
+                m5_idx += 1
+        for k in range(16):
+            ts_5 = datetime(curr_day.year, curr_day.month, curr_day.day, 9, 15, tzinfo=IST).astimezone(timezone.utc) + timedelta(minutes=5 * k)
+            _add_bar(inst.id, "5m", ts_5, ts_5 + timedelta(minutes=5), 24200.0, m5_idx)
+            _add_bar(vix_inst.id, "5m", ts_5, ts_5 + timedelta(minutes=5), 13.5, m5_idx, is_vix=True)
+            m5_idx += 1
+        db.commit()
+
+        target_ts = datetime(curr_day.year, curr_day.month, curr_day.day, 9, 15, tzinfo=IST).astimezone(timezone.utc) + timedelta(minutes=5 * 15)
+        target_close = target_ts + timedelta(minutes=5)
+        late_avail = target_close + timedelta(seconds=2)
+
+        # Warm up 1d, 1h, 15m, 5m strictly using genuine live upstream versions
+        warm_res = initialize_live_upstream_warmup(
+            db,
+            as_of_timestamp=late_avail,
+            computed_at=late_avail,
+            trailing_bars_per_tf={"1d": 2, "1h": 4, "15m": 4, "5m": 8},
+        )
+        assert warm_res["status"] == "COMPLETED"
+        assert warm_res["by_timeframe"]["1d"]["features_written"] >= 1
+        assert warm_res["by_timeframe"]["1h"]["features_written"] >= 1
+
+        # Trigger latest completed 5m candle upstream analysis (late availability = close + 2s)
+        up_res = run_upstream_analysis_for_completed_candle(
+            db,
+            candle_timestamp=target_ts,
+            timeframe="5m",
+            candle_available_at=late_avail,
+            symbol="NSE:NIFTY50-INDEX",
+            computed_at=late_avail,
+        )
+        assert up_res["status"] == "COMPLETED"
+        assert up_res["features_written"] == 1
+        assert up_res["volatility_written"] == 1
+
+        # 1) Too-early inference (before late_avail = close + 2s) MUST fail closed
+        early_res = run_shadow_ml_inference(
+            db,
+            candle_timestamp=target_ts,
+            as_of_timestamp=target_close + timedelta(seconds=1),
+            live_upstream_mode=True,
+            persist_audit=False,
+            bypass_safety_gate_for_test=True,
+        )
+        assert early_res["status"] == "FAILED_CLOSED"
+        assert early_res["decision"] == "REJECTED"
+        assert "CANDLE_FUTURE_AVAILABLE" in early_res["rejection_reasons"]
+
+        # 2) Inference after late_avail (close + 5s) MUST succeed end-to-end with genuine live versions
+        eval_ok = target_close + timedelta(seconds=5)
+        feat_before = compute_incremental_live_features(
+            db,
+            candle_timestamp=target_ts,
+            as_of_timestamp=eval_ok,
+            live_upstream_mode=True,
+            bypass_safety_gate_for_test=True,
+        )
+        assert feat_before["status"] == "READY", f"feat_before failed: {feat_before}"
+        assert feat_before["feature_count"] == 99
+        assert datetime.fromisoformat(feat_before["available_at"]) >= late_avail
+
+        ml_res = run_shadow_ml_inference(
+            db,
+            candle_timestamp=target_ts,
+            as_of_timestamp=eval_ok,
+            live_upstream_mode=True,
+            persist_audit=True,
+            bypass_safety_gate_for_test=True,
+        )
+        assert ml_res["execution_authorized"] is False
+        assert ml_res.get("audit_logged") is True
+        assert ml_res["raw_movement_score"] is not None, f"ml_res had None raw_movement_score: {ml_res}"
+        assert math.isfinite(float(ml_res["raw_movement_score"]))
+        assert math.isfinite(float(ml_res["calibrated_movement_probability"]))
+        assert ml_res["model_uid"] == EXPECTED_PRIMARY_CANDIDATE_UID
+        assert ml_res["policy_version"] == EXPECTED_POLICY_VERSION
+        assert float(ml_res["threshold_value"]) == pytest.approx(EXPECTED_THRESHOLD)
+
+        canon_row = (
+            db.query(MarketFeature)
+            .filter(
+                MarketFeature.instrument_id == inst.id,
+                MarketFeature.timeframe == "5m",
+                MarketFeature.timestamp == target_ts,
+                MarketFeature.feature_version == "CANONICAL_99_LIVE_V1",
+            )
+            .first()
+        )
+        assert canon_row is not None
+        assert len(canon_row.features_json) == 99
+        assert canon_row.available_at >= late_avail
+
+        ledger_row = (
+            db.query(StrategyDecisionLedger)
+            .filter(
+                StrategyDecisionLedger.research_profile == ONLINE_STRATEGY_DATASET_IDENTITY,
+                StrategyDecisionLedger.decision_timestamp == target_ts,
+            )
+            .first()
+        )
+        assert ledger_row is not None
+        assert ledger_row.available_at >= late_avail
+        assert ledger_row.execution_authorized is False
+
+        audit_row = (
+            db.query(MLResearchDecisionLog)
+            .filter(
+                MLResearchDecisionLog.mode == "LIVE_SHADOW",
+                MLResearchDecisionLog.decision_timestamp == target_ts,
+            )
+            .first()
+        )
+        assert audit_row is not None
+        assert audit_row.model_uid == EXPECTED_PRIMARY_CANDIDATE_UID
+        assert audit_row.execution_authorized is False
+        assert audit_row.raw_movement_score is not None and math.isfinite(float(audit_row.raw_movement_score))
+        assert audit_row.calibrated_movement_probability is not None and math.isfinite(
+            float(audit_row.calibrated_movement_probability)
+        )
+
+        # 3) Future-data exclusion / prefix invariance: add subsequent 5m bar (+2000 pts) and verify target_ts is unchanged
+        fut_ts = target_ts + timedelta(minutes=5)
+        fut_close = fut_ts + timedelta(minutes=5)
+        fut_avail = fut_close + timedelta(seconds=2)
+        db.execute(
+            pg_insert(MarketCandle)
+            .values(
+                instrument_id=inst.id,
+                timeframe="5m",
+                timestamp=fut_ts,
+                available_at=fut_avail,
+                open=26200.0,
+                high=26300.0,
+                low=26150.0,
+                close=26250.0,
+                volume=99999,
+                quality_status="VALID",
+                provider="fyers",
+                source_version="FYERS_LIVE_V3",
+            )
+            .on_conflict_do_nothing(constraint="uq_market_candles_inst_tf_ts_prov")
+        )
+        db.commit()
+        run_upstream_analysis_for_completed_candle(
+            db,
+            candle_timestamp=fut_ts,
+            timeframe="5m",
+            candle_available_at=fut_avail,
+            symbol="NSE:NIFTY50-INDEX",
+            computed_at=fut_avail,
+        )
+        feat_after = compute_incremental_live_features(
+            db,
+            candle_timestamp=target_ts,
+            as_of_timestamp=target_close + timedelta(minutes=10),
+            live_upstream_mode=True,
+            bypass_safety_gate_for_test=True,
+        )
+        assert feat_after["status"] == "READY"
+        for k, v0 in feat_before["feature_vector"].items():
+            v1 = feat_after["feature_vector"][k]
+            if v0 is None or v1 is None:
+                assert v0 == v1
+            else:
+                assert abs(v0 - v1) <= 1e-12, f"Future leak in feature {k}: {v0} vs {v1}"
+
+        ml_after = run_shadow_ml_inference(
+            db,
+            candle_timestamp=target_ts,
+            as_of_timestamp=target_close + timedelta(minutes=10),
+            live_upstream_mode=True,
+            persist_audit=False,
+            bypass_safety_gate_for_test=True,
+        )
+        assert abs(float(ml_after["raw_movement_score"]) - float(ml_res["raw_movement_score"])) <= 1e-12
+        assert abs(float(ml_after["calibrated_movement_probability"]) - float(ml_res["calibrated_movement_probability"])) <= 1e-12
+
+        # 4) Missing live 1d input MUST fail closed (no historical-version fallback)
+        db.query(MarketFeature).filter(
+            MarketFeature.instrument_id == inst.id,
+            MarketFeature.timeframe == "1d",
+            MarketFeature.feature_version == LIVE_UPSTREAM_FEATURE_VERSION,
+        ).delete(synchronize_session=False)
+        db.commit()
+        miss_res = run_shadow_ml_inference(
+            db,
+            candle_timestamp=target_ts,
+            as_of_timestamp=eval_ok,
+            live_upstream_mode=True,
+            persist_audit=False,
+            bypass_safety_gate_for_test=True,
+        )
+        assert miss_res["status"] == "FAILED_CLOSED"
+        assert miss_res["decision"] == "REJECTED"
+        assert "MISSING_MANDATORY_FEATURE_HISTORY" in miss_res["rejection_reasons"]
+    finally:
+        db.close()
+
+
+def test_holdout_readiness_matches_live_canonical_feature_timestamps():
+    from zoneinfo import ZoneInfo
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from app.models.features import MarketFeature
+    from app.models.live_data import DataGapRecord
+    from app.models.market_candle import MarketCandle
+    from app.services.ml.frozen_policy import check_independent_holdout_readiness, load_frozen_research_policy
+
+    IST = ZoneInfo("Asia/Kolkata")
+    db = TestSessionLocal()
+    try:
+        inst = db.query(Instrument).filter(Instrument.symbol == "NSE:NIFTY50-INDEX").first()
+        if inst is None:
+            inst = Instrument(
+                provider="fyers",
+                provider_instrument_id="NSE:NIFTY50-INDEX",
+                exchange="NSE",
+                underlying="NIFTY",
+                symbol="NSE:NIFTY50-INDEX",
+                instrument_type="INDEX",
+                lot_size=1,
+                tick_size=0.05,
+                metadata_source="TEST_FIXTURE",
+            )
+            db.add(inst)
+            db.commit()
+            db.refresh(inst)
+
+        # Clean post-2026-11-09 rows in isolated test DB
+        cutoff_utc = datetime(2026, 11, 9, 18, 30, tzinfo=timezone.utc)
+        db.query(DataGapRecord).filter(DataGapRecord.instrument_symbol == "NSE:NIFTY50-INDEX").delete(synchronize_session=False)
+        db.query(MarketFeature).filter(MarketFeature.instrument_id == inst.id, MarketFeature.timestamp > cutoff_utc).delete(synchronize_session=False)
+        db.query(MarketCandle).filter(MarketCandle.instrument_id == inst.id, MarketCandle.timestamp > cutoff_utc).delete(synchronize_session=False)
+        db.commit()
+
+        sess_date = date(2026, 11, 25)
+        start_utc = datetime(sess_date.year, sess_date.month, sess_date.day, 9, 15, tzinfo=IST).astimezone(timezone.utc)
+        for k in range(75):
+            ts = start_utc + timedelta(minutes=5 * k)
+            db.execute(
+                pg_insert(MarketCandle)
+                .values(
+                    instrument_id=inst.id,
+                    timeframe="5m",
+                    timestamp=ts,
+                    available_at=ts + timedelta(minutes=5, seconds=1),
+                    open=24500.0 + k,
+                    high=24510.0 + k,
+                    low=24495.0 + k,
+                    close=24505.0 + k,
+                    volume=5000,
+                    quality_status="VALID",
+                    provider="fyers",
+                    source_version="FYERS_LIVE_V3",
+                )
+                .on_conflict_do_nothing(constraint="uq_market_candles_inst_tf_ts_prov")
+            )
+        db.commit()
+
+        policy = load_frozen_research_policy()
+        # 1) No CANONICAL_99_LIVE_V1 rows -> 0 eligible sessions
+        r0 = check_independent_holdout_readiness(db, policy)
+        assert r0["eligible_sessions_available"] == 0
+        assert r0["matched_canonical_live_feature_version"] == "CANONICAL_99_LIVE_V1"
+        assert r0["labels_inspected"] is False
+
+        # 2) Mismatched timestamps (shifted +1 min) -> still 0 eligible sessions
+        for k in range(75):
+            ts = start_utc + timedelta(minutes=5 * k + 1)
+            db.execute(
+                pg_insert(MarketFeature)
+                .values(
+                    instrument_id=inst.id,
+                    timeframe="5m",
+                    timestamp=ts,
+                    candle_close_time=ts + timedelta(minutes=5),
+                    available_at=ts + timedelta(minutes=5, seconds=2),
+                    feature_version="CANONICAL_99_LIVE_V1",
+                    source_dataset_version="ONLINE_LIVE_FEATURES_V1",
+                    quality_status="VALID",
+                    features_json={},
+                    unavailable_features=[],
+                )
+                .on_conflict_do_nothing(constraint="uq_market_features_inst_tf_ts_ver")
+            )
+        db.commit()
+        r1 = check_independent_holdout_readiness(db, policy)
+        assert r1["eligible_sessions_available"] == 0
+
+        # 3) Exact matching timestamps with available_at >= candle_close_time -> 1 eligible session
+        db.query(MarketFeature).filter(MarketFeature.instrument_id == inst.id, MarketFeature.timestamp > cutoff_utc).delete(synchronize_session=False)
+        for k in range(75):
+            ts = start_utc + timedelta(minutes=5 * k)
+            db.execute(
+                pg_insert(MarketFeature)
+                .values(
+                    instrument_id=inst.id,
+                    timeframe="5m",
+                    timestamp=ts,
+                    candle_close_time=ts + timedelta(minutes=5),
+                    available_at=ts + timedelta(minutes=5, seconds=2),
+                    feature_version="CANONICAL_99_LIVE_V1",
+                    source_dataset_version="ONLINE_LIVE_FEATURES_V1",
+                    quality_status="VALID",
+                    features_json={},
+                    unavailable_features=[],
+                )
+                .on_conflict_do_nothing(constraint="uq_market_features_inst_tf_ts_ver")
+            )
+        db.commit()
+        r2 = check_independent_holdout_readiness(db, policy)
+        assert r2["eligible_sessions_available"] == 1
+        assert r2["holdout_status"] == "INDEPENDENT_HOLDOUT_PENDING"
+        assert r2["labels_inspected"] is False
+    finally:
+        db.close()

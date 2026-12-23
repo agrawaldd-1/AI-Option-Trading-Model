@@ -457,3 +457,37 @@
   - Backend: `171 passed, 24 warnings` (`pytest -v`)
   - Frontend: `12 passed (12)` files, `14 passed (14)` tests (`vitest --run`) + `vite build` succeeded (`362.12 kB`)
 - **Safety Locks**: `LIVE_TRADING_ENABLED=false`, `FYERS_DATA_ENABLED=false`, `FYERS_ORDER_EXECUTION_ENABLED=false`, `LIVE_PIPELINE_INFERENCE_ENABLED=false`, `execution_authorized=false`, `training_authorized=false`, `production_approved=false`, `phase15_authorized=false`, `holdout_status=INDEPENDENT_HOLDOUT_PENDING`.
+
+
+## Phase 14.4.1 — Final Integration Corrections (Post-`f0f3e87`)
+- **Base Commit**: `f0f3e87a019d00287cb9a9002a2b9bee916bcd68`
+- **Implemented**:
+  - **Causal bar-close & multi-timeframe warm-up ([upstream_pipeline.py](file:///c:/Users/DELL/Desktop/Full%20Stack%20Projects/AI%20Option%20Trading/backend/app/services/live_data/upstream_pipeline.py), [ingestion.py](file:///c:/Users/DELL/Desktop/Full%20Stack%20Projects/AI%20Option%20Trading/backend/app/services/live_data/ingestion.py)):**
+    - Added NSE session-aware `_candle_close_time(ts, timeframe)` handling `5m`, `15m`, `1h` (including `15:15–15:30` IST session-end bar), and `1d` (`15:30` IST close).
+    - Extended Phase 9 `VolatilitySnapshot` persistence to `5m`, `1h`, and `1d`, and added `candle_close_time` inside `MarketContextSnapshot.freshness_metadata_json`.
+    - Added `initialize_live_upstream_warmup` covering `1d`, `1h`, `15m`, and `5m` (preserving historical `1.0.1`/`1.0.0` records untouched and writing only genuine live-version rows with honest non-backdated `available_at`), wired safely into `LiveIngestionWorkerManager._run_loop`.
+    - Increased bounded `5m` indicator warm-up window from `250` to `800` bars (~10.6 trading days) so `PWH`/`PWL` (`dist_pwh_pct`, `dist_pwl_pct`) are populated across week boundaries (preventing `NON_FINITE_FEATURES:2` rejections on live candles).
+  - **Separated candle identity, candle close time, and actual inference time ([feature_updates.py](file:///c:/Users/DELL/Desktop/Full%20Stack%20Projects/AI%20Option%20Trading/backend/app/services/live_data/feature_updates.py)):**
+    - Explicitly separated `target_ts`, `candle_close_bound`, and `avail_bound` (`eval_time` in `live_upstream_mode`, never exceeding inference time and never backdating `actual_feat_avail = max(avail, max_src_dt)`).
+    - Filtered `MarketFeature`, `StructureStateSnapshot`, `VolatilitySnapshot`, `MarketContextSnapshot`, `DetectedPattern`, `DetectedChartPattern`, and `DetectedSetup` so genuine post-close availability passes while any subsequent candle's information is strictly excluded.
+    - Preserved exact `point_in_time.py` semantics when `live_upstream_mode=False`.
+  - **Propagated `live_upstream_mode` into strategy evaluation ([strategy_updates.py](file:///c:/Users/DELL/Desktop/Full%20Stack%20Projects/AI%20Option%20Trading/backend/app/services/live_data/strategy_updates.py), [parity.py](file:///c:/Users/DELL/Desktop/Full%20Stack%20Projects/AI%20Option%20Trading/backend/app/services/live_data/parity.py)):**
+    - Propagated `live_upstream_mode` into `_evaluate_original_strategy_window` and all upstream lookups (`ONLINE_LIVE_FEATURES_V1`, `1.0.1-live`, `1.0.0-live`) without silent fallback to historical versions.
+    - Tracked `max_src_avail` across all consumed upstream rows and persisted non-backdated `StrategyDecisionLedger.available_at = max(avail_ts, max_src_avail)`.
+    - Updated `parity.py` to unpack `(live_rec, _) = _evaluate_original_strategy_window(...)`.
+  - **Exact live holdout timestamp matching ([frozen_policy.py](file:///c:/Users/DELL/Desktop/Full%20Stack%20Projects/AI%20Option%20Trading/backend/app/services/ml/frozen_policy.py)):**
+    - Updated `check_independent_holdout_readiness` to INNER JOIN `CANONICAL_99_LIVE_V1` `MarketFeature` rows (`available_at >= candle_close_time`, `quality_status == 'VALID'`) directly against genuine completed `VALID` `MarketCandle` timestamps.
+  - **Isolated end-to-end regression tests ([test_phase14_fyers_live.py](file:///c:/Users/DELL/Desktop/Full%20Stack%20Projects/AI%20Option%20Trading/backend/tests/test_phase14_fyers_live.py)):**
+    - Added `test_e2e_live_pipeline_warmup_late_availability_prefix_invariance_and_missing_inputs` proving multi-timeframe warm-up, late-availability rejection (`CANDLE_FUTURE_AVAILABLE`) and post-arrival success, 99/99 canonical vector (`CANONICAL_99_LIVE_V1`), original strategy decision (`ONLINE_LIVE_STRATEGY_V1`), frozen ML shadow prediction & audit (`LIVE_SHADOW`), prefix invariance (`<= 1e-12`) against a `+2000 pt` subsequent bar, and fail-closed rejection on missing live `1d` input (no historical fallback).
+    - Added `test_holdout_readiness_matches_live_canonical_feature_timestamps` proving mismatched timestamps yield `0` eligible sessions and exact matched timestamps yield `1`.
+- **TLS Certificate Investigation (Read-Only):**
+  - Diagnosed `socket.fyers.in` and `api-t1.fyers.in` inside `nifty_options_backend` using Python `ssl` and `openssl s_client` without weakening verification:
+    - Both hosts returned a leaf certificate issued by a local **Fortinet SSL-inspection appliance** (`i: C=US, ST=California, L=Sunnyvale, O=Fortinet, OU=Certificate Authority, CN=FG4H1FT924901395, emailAddress=support@fortinet.com`) with `Verify return code: 21 (unable to verify the first certificate)`.
+    - Container CA bundles (`/usr/lib/ssl/cert.pem`, `certifi/cacert.pem`) do not trust this local interception CA.
+    - **Action taken:** SSL verification kept strictly enabled. **Remediation before next live market-hours session:** either run over a direct non-SSL-intercepted network or mount the organization's trusted root CA certificate into the container and set `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE`.
+- **Verification Results:**
+  - Independent 100-timestamp parity audit: `evaluated_count: 100`, `scored_count: 100`, `missing_predictions_count: 0`, `max_feature_diff: 0.0`, `optional_missing_total: 0`, `feature_mismatches_count: 0`, `strategy_mismatches_count: 0`, `max_raw_score_diff: 0.0`, `max_calibrated_prob_diff: 0.0`, `prediction_mismatches_count: 0`, `parity_passed: true`.
+  - Backend full suite (`pytest -v`): `173 passed, 24 warnings` (`0` failed, `0` skipped) in `213.59s`.
+  - Frontend suite (`npm test -- --run && npm run build`): `12 passed (12)` files, `14 passed (14)` tests, `vite build` succeeded (`dist/assets/index-DmZkiadE.js` `362.12 kB`).
+- **Pending:** Final six-interval genuine market-hours validation remains pending the next NSE trading session (no 30-minute live test executed outside market hours).
+- **Safety Locks:** `LIVE_TRADING_ENABLED=false`, `FYERS_DATA_ENABLED=false`, `FYERS_ORDER_EXECUTION_ENABLED=false`, `LIVE_PIPELINE_INFERENCE_ENABLED=false`, `execution_authorized=false`, `training_authorized=false`, `production_approved=false`, `phase15_authorized=false`, `holdout_status=INDEPENDENT_HOLDOUT_PENDING`.

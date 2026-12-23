@@ -123,7 +123,7 @@ def run_historical_vs_live_parity_audit(
                 feature_mismatches.append({"timestamp": ts.isoformat(), "feature": fname, "diff": diff})
 
         # 2. Strategy parity (direction, strategy_name, rejection_reasons)
-        live_rec = _evaluate_original_strategy_window(db, inst=inst, target_ts=ts, eval_time=eval_time)
+        live_rec, _ = _evaluate_original_strategy_window(db, inst=inst, target_ts=ts, eval_time=eval_time)
         hist_rejs = list(led.rejection_reasons_json or [])
         if (
             live_rec is None

@@ -72,13 +72,15 @@ def check_independent_holdout_readiness(
     """
     Count genuinely unseen post-2026-11-09 IST NIFTY 5M sessions that are:
       1. Completed (reach >= 15:20 IST / 09:50 UTC and have >= min_bars_per_session bars),
-      2. Quality-validated (MarketCandle.quality_status == 'VALID'),
-      3. Covered by valid 5m MarketFeature rows (>= min_bars_per_session).
+      2. Quality-validated (MarketCandle.quality_status == 'VALID' with non-null available_at),
+      3. Matched timestamp-for-timestamp against valid live canonical 99-feature rows
+         (`MarketFeature.feature_version == 'CANONICAL_99_LIVE_V1'`,
+         `available_at >= candle_close_time`, >= min_bars_per_session matched timestamps),
+      4. Free of unrecovered DataGapRecord entries.
     Never inspects holdout outcomes or labels.
     """
     proto = policy.get("independent_holdout_protocol", {})
-    cand = policy.get("primary_candidate", {})
-    feat_ver = str(cand.get("feature_version", "1.0.1"))
+    live_feat_ver = "CANONICAL_99_LIVE_V1"
     min_req = int(proto.get("min_required_sessions", 60))
 
     inst = db.execute(select(Instrument).where(Instrument.symbol == "NSE:NIFTY50-INDEX").limit(1)).scalar_one_or_none()
@@ -110,36 +112,48 @@ def check_independent_holdout_readiness(
                 MarketCandle.instrument_id == inst.id,
                 MarketCandle.timeframe == "5m",
                 MarketCandle.quality_status == "VALID",
+                MarketCandle.available_at.is_not(None),
                 MarketCandle.source_version.notin_(("UNVERIFIED_TEST_ARTIFACT", "test_seed", "FYERS_LIVE_V3_DIAG")),
                 MarketCandle.timestamp > cutoff_utc,
             )
             .group_by(ist_date)
         ).all()
 
-        feat_ist_date = func.date(func.timezone("Asia/Kolkata", MarketFeature.timestamp))
-        feat_rows = db.execute(
+        # Exact timestamp-to-timestamp INNER JOIN matching live canonical features to completed candles
+        matched_rows = db.execute(
             select(
-                feat_ist_date.label("sess_date"),
-                func.count(func.distinct(MarketFeature.timestamp)).label("feat_cnt"),
+                ist_date.label("sess_date"),
+                func.count(func.distinct(MarketCandle.timestamp)).label("matched_cnt"),
+            )
+            .select_from(MarketCandle)
+            .join(
+                MarketFeature,
+                (MarketFeature.instrument_id == MarketCandle.instrument_id)
+                & (MarketFeature.timeframe == MarketCandle.timeframe)
+                & (MarketFeature.timestamp == MarketCandle.timestamp),
             )
             .where(
-                MarketFeature.instrument_id == inst.id,
-                MarketFeature.timeframe == "5m",
-                MarketFeature.feature_version == feat_ver,
+                MarketCandle.instrument_id == inst.id,
+                MarketCandle.timeframe == "5m",
+                MarketCandle.quality_status == "VALID",
+                MarketCandle.available_at.is_not(None),
+                MarketCandle.source_version.notin_(("UNVERIFIED_TEST_ARTIFACT", "test_seed", "FYERS_LIVE_V3_DIAG")),
+                MarketCandle.timestamp > cutoff_utc,
+                MarketFeature.feature_version == live_feat_ver,
                 MarketFeature.quality_status == "VALID",
-                MarketFeature.timestamp > cutoff_utc,
+                MarketFeature.available_at >= MarketFeature.candle_close_time,
             )
-            .group_by(feat_ist_date)
+            .group_by(ist_date)
         ).all()
-        feat_counts = {r.sess_date: int(r.feat_cnt) for r in feat_rows}
+        matched_counts = {r.sess_date: int(r.matched_cnt) for r in matched_rows}
 
         for r in candle_rows:
             candidate_sessions += 1
             max_ts_utc = r.max_ts.astimezone(timezone.utc) if r.max_ts.tzinfo else r.max_ts.replace(tzinfo=timezone.utc)
             is_completed = int(r.bar_cnt) >= min_bars_per_session and max_ts_utc.time() >= time(9, 50)
-            has_features = feat_counts.get(r.sess_date, 0) >= min_bars_per_session
+            has_matched_features = matched_counts.get(r.sess_date, 0) >= min_bars_per_session
             has_unrecovered_gap = r.sess_date in gap_dates
-            if is_completed and has_features and not has_unrecovered_gap:
+            if is_completed and has_matched_features and not has_unrecovered_gap:
                 eligible_sessions += 1
             else:
                 incomplete_or_gap_sessions += 1
@@ -152,7 +166,8 @@ def check_independent_holdout_readiness(
         "candidate_sessions_seen": candidate_sessions,
         "incomplete_or_gap_sessions_excluded": incomplete_or_gap_sessions,
         "eligible_sessions_available": eligible_sessions,
-        "feature_version_checked": feat_ver,
+        "feature_version_checked": live_feat_ver,
+        "matched_canonical_live_feature_version": live_feat_ver,
         "tune_on_holdout_allowed": False,
         "labels_inspected": False,
     }

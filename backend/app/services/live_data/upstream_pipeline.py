@@ -1,9 +1,10 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -36,6 +37,23 @@ LIVE_UPSTREAM_STRUCT_VERSION = "1.0.1-live"
 LIVE_UPSTREAM_SETUP_VERSION = "1.0.1-live"
 LIVE_UPSTREAM_CP_VERSION = "1.0.1-live"
 LIVE_UPSTREAM_VOL_VERSION = "1.0.1-live"
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def _candle_close_time(ts: datetime, timeframe: str) -> datetime:
+    """Compute exact NSE session-aware candle close time in UTC."""
+    ts_utc = ts.astimezone(timezone.utc) if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+    if timeframe == "5m":
+        return ts_utc + timedelta(minutes=5)
+    if timeframe == "15m":
+        return ts_utc + timedelta(minutes=15)
+    ts_ist = ts_utc.astimezone(IST)
+    session_close_utc = datetime.combine(ts_ist.date(), time(15, 30), tzinfo=IST).astimezone(timezone.utc)
+    if timeframe == "1h":
+        return min(ts_utc + timedelta(minutes=60), session_close_utc)
+    if timeframe == "1d":
+        return max(ts_utc, session_close_utc)
+    return ts_utc + timedelta(minutes=5)
 
 
 def _load_recent_bars(
@@ -44,8 +62,18 @@ def _load_recent_bars(
     instrument_id: int,
     timeframe: str,
     as_of_ts: datetime,
+    avail_cutoff: datetime | None = None,
     limit: int = 250,
 ) -> tuple[list[CandleBar], pd.DataFrame]:
+    conds = [
+        MarketCandle.instrument_id == instrument_id,
+        MarketCandle.timeframe == timeframe,
+        MarketCandle.quality_status == "VALID",
+        MarketCandle.timestamp <= as_of_ts,
+    ]
+    if avail_cutoff is not None:
+        cutoff_utc = avail_cutoff.astimezone(timezone.utc) if avail_cutoff.tzinfo else avail_cutoff.replace(tzinfo=timezone.utc)
+        conds.append(or_(MarketCandle.available_at.is_(None), MarketCandle.available_at <= cutoff_utc))
     rows = list(
         db.execute(
             select(
@@ -58,23 +86,17 @@ def _load_recent_bars(
                 MarketCandle.quality_status,
                 MarketCandle.source_version,
             )
-            .where(
-                MarketCandle.instrument_id == instrument_id,
-                MarketCandle.timeframe == timeframe,
-                MarketCandle.quality_status == "VALID",
-                MarketCandle.timestamp <= as_of_ts,
-            )
+            .where(*conds)
             .order_by(MarketCandle.timestamp.desc())
             .limit(limit)
         ).all()
     )
-    tf_delta = {"5m": 5, "15m": 15, "1h": 60, "1d": 375}.get(timeframe, 5)
     bars: list[CandleBar] = []
     df_rows: list[dict[str, Any]] = []
     for r in reversed(rows):
         b = CandleBar(
             timestamp=r[0],
-            candle_close_time=r[0] + timedelta(minutes=tf_delta),
+            candle_close_time=_candle_close_time(r[0], timeframe),
             open=float(r[1]),
             high=float(r[2]),
             low=float(r[3]),
@@ -107,6 +129,7 @@ def run_upstream_analysis_for_completed_candle(
     timeframe: str = "5m",
     candle_available_at: datetime | None = None,
     symbol: str = "NSE:NIFTY50-INDEX",
+    computed_at: datetime | None = None,
 ) -> dict[str, Any]:
     """
     Event-driven continuous upstream analysis triggered by a completed, validated
@@ -117,14 +140,25 @@ def run_upstream_analysis_for_completed_candle(
     if inst is None:
         return {"status": "UNAVAILABLE", "reason": "INSTRUMENT_NOT_FOUND"}
 
-    bars, df = _load_recent_bars(db, instrument_id=inst.id, timeframe=timeframe, as_of_ts=candle_timestamp, limit=250)
+    now_utc = computed_at if computed_at is not None else datetime.now(timezone.utc)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+
+    bars, df = _load_recent_bars(
+        db,
+        instrument_id=inst.id,
+        timeframe=timeframe,
+        as_of_ts=candle_timestamp,
+        avail_cutoff=now_utc,
+        limit=800 if timeframe == "5m" else 250,
+    )
     if not bars or bars[-1].timestamp != candle_timestamp:
         return {"status": "UNAVAILABLE", "reason": "CANDLE_NOT_VALID_OR_MISSING"}
 
-    now_utc = datetime.now(timezone.utc)
-    base_avail = candle_available_at or bars[-1].candle_close_time
-    if base_avail.tzinfo is None:
-        base_avail = base_avail.replace(tzinfo=timezone.utc)
+    cand_av = candle_available_at or bars[-1].candle_close_time
+    if cand_av.tzinfo is None:
+        cand_av = cand_av.replace(tzinfo=timezone.utc)
+    base_avail = max(cand_av, bars[-1].candle_close_time)
     # Never backdate feature availability to candle_close if computed later
     actual_avail = max(base_avail, now_utc)
 
@@ -315,19 +349,26 @@ def run_upstream_analysis_for_completed_candle(
         except Exception:
             pass
 
-    # 5. Phase 9: Volatility & Market Context (5m NIFTY + INDIAVIX)
+    # 5. Phase 9: Volatility & Market Context (5m/1h/1d NIFTY + INDIAVIX)
     vol_written = 0
-    if timeframe == "5m" and symbol == "NSE:NIFTY50-INDEX":
+    if timeframe in ("5m", "1h", "1d") and symbol == "NSE:NIFTY50-INDEX":
         try:
             with db.begin_nested():
                 vix_inst = _resolve_instrument(db, "NSE:INDIAVIX-INDEX")
                 if vix_inst is not None:
-                    vix_bars, _ = _load_recent_bars(db, instrument_id=vix_inst.id, timeframe="5m", as_of_ts=candle_timestamp, limit=250)
+                    vix_bars, _ = _load_recent_bars(
+                        db,
+                        instrument_id=vix_inst.id,
+                        timeframe=timeframe,
+                        as_of_ts=candle_timestamp,
+                        avail_cutoff=now_utc,
+                        limit=250,
+                    )
                     vol_cfg = load_volatility_config()
                     snaps, _ = compute_volatility_series(
                         nifty_bars=bars,
                         vix_bars=vix_bars,
-                        timeframe="5m",
+                        timeframe=timeframe,
                         config=vol_cfg,
                         dataset_version=LIVE_UPSTREAM_VOL_VERSION,
                     )
@@ -349,7 +390,7 @@ def run_upstream_analysis_for_completed_candle(
                             pg_insert(VolatilitySnapshot)
                             .values(
                                 underlying="NIFTY",
-                                timeframe="5m",
+                                timeframe=timeframe,
                                 timestamp=candle_timestamp,
                                 available_at=actual_avail,
                                 vix_value=vix_val,
@@ -378,31 +419,33 @@ def run_upstream_analysis_for_completed_candle(
                             )
                             .on_conflict_do_nothing(constraint="uq_vol_snap_id")
                         )
-                        db.execute(
-                            pg_insert(MarketContextSnapshot)
-                            .values(
-                                underlying="NIFTY",
-                                timeframe="5m",
-                                as_of=actual_avail,
-                                volatility_regime=vol_regime,
-                                vix_value=vix_val,
-                                vix_trend=vix_trend,
-                                realized_volatility=rv_val,
-                                news_sentiment="UNAVAILABLE",
-                                event_risk="UNKNOWN",
-                                data_quality="VALID",
-                                freshness_metadata_json={
-                                    "source": "FYERS_LIVE_V3",
-                                    "candle_timestamp": candle_timestamp.isoformat(),
-                                },
-                                evidence_json={},
-                                unavailable_features_json=["news_sentiment", "options_iv"],
-                                configuration_version=LIVE_UPSTREAM_VOL_VERSION,
-                                dataset_version=LIVE_UPSTREAM_VOL_VERSION,
-                                execution_authorized=False,
+                        if timeframe == "5m":
+                            db.execute(
+                                pg_insert(MarketContextSnapshot)
+                                .values(
+                                    underlying="NIFTY",
+                                    timeframe="5m",
+                                    as_of=actual_avail,
+                                    volatility_regime=vol_regime,
+                                    vix_value=vix_val,
+                                    vix_trend=vix_trend,
+                                    realized_volatility=rv_val,
+                                    news_sentiment="UNAVAILABLE",
+                                    event_risk="UNKNOWN",
+                                    data_quality="VALID",
+                                    freshness_metadata_json={
+                                        "source": "FYERS_LIVE_V3",
+                                        "candle_timestamp": candle_timestamp.isoformat(),
+                                        "candle_close_time": bars[-1].candle_close_time.isoformat(),
+                                    },
+                                    evidence_json={},
+                                    unavailable_features_json=["news_sentiment", "options_iv"],
+                                    configuration_version=LIVE_UPSTREAM_VOL_VERSION,
+                                    dataset_version=LIVE_UPSTREAM_VOL_VERSION,
+                                    execution_authorized=False,
+                                )
+                                .on_conflict_do_nothing(constraint="uq_mcs_id")
                             )
-                            .on_conflict_do_nothing(constraint="uq_mcs_id")
-                        )
                         vol_written = 1
         except Exception:
             pass
@@ -413,6 +456,7 @@ def run_upstream_analysis_for_completed_candle(
         "symbol": symbol,
         "timeframe": timeframe,
         "timestamp": candle_timestamp.isoformat(),
+        "candle_close_time": bars[-1].candle_close_time.isoformat(),
         "available_at": actual_avail.isoformat(),
         "features_written": features_written,
         "patterns_written": patterns_written,
@@ -420,4 +464,91 @@ def run_upstream_analysis_for_completed_candle(
         "setups_written": setups_written,
         "chart_patterns_written": cp_written,
         "volatility_written": vol_written,
+    }
+
+
+def initialize_live_upstream_warmup(
+    db: Session,
+    *,
+    as_of_timestamp: datetime | None = None,
+    symbols: tuple[str, ...] = ("NSE:NIFTY50-INDEX", "NSE:INDIAVIX-INDEX"),
+    timeframes: tuple[str, ...] = ("1d", "1h", "15m", "5m"),
+    trailing_bars_per_tf: dict[str, int] | None = None,
+    computed_at: datetime | None = None,
+) -> dict[str, Any]:
+    """
+    Causally warm up isolated live upstream records (`ONLINE_LIVE_FEATURES_V1`,
+    `1.0.1-live`, `1.0.0-live`) across all mandatory timeframes (especially 1h and 1d)
+    using only completed VALID historical candles available by `as_of_timestamp`.
+    Preserves historical version records untouched and never backdates `available_at`.
+    """
+    eval_time = as_of_timestamp or datetime.now(timezone.utc)
+    if eval_time.tzinfo is None:
+        eval_time = eval_time.replace(tzinfo=timezone.utc)
+    eff_computed_at = computed_at or eval_time
+    if eff_computed_at.tzinfo is None:
+        eff_computed_at = eff_computed_at.replace(tzinfo=timezone.utc)
+
+    counts = trailing_bars_per_tf or {"1d": 2, "1h": 6, "15m": 8, "5m": 12}
+    by_tf: dict[str, dict[str, int]] = {}
+    total_processed = 0
+
+    for tf in timeframes:
+        n_bars = max(1, int(counts.get(tf, 2)))
+        tf_stats: dict[str, int] = {
+            "bars_processed": 0,
+            "features_written": 0,
+            "structure_written": 0,
+            "volatility_written": 0,
+        }
+        for sym in symbols:
+            inst = _resolve_instrument(db, sym)
+            if inst is None:
+                continue
+            cand_rows = list(
+                db.execute(
+                    select(MarketCandle.timestamp, MarketCandle.available_at)
+                    .where(
+                        MarketCandle.instrument_id == inst.id,
+                        MarketCandle.timeframe == tf,
+                        MarketCandle.quality_status == "VALID",
+                        MarketCandle.timestamp <= eval_time,
+                        or_(MarketCandle.available_at.is_(None), MarketCandle.available_at <= eval_time),
+                    )
+                    .order_by(MarketCandle.timestamp.desc())
+                    .limit(max(n_bars * 3, 20))
+                ).all()
+            )
+            eligible: list[tuple[datetime, datetime]] = []
+            for r_ts, r_av in cand_rows:
+                c_close = _candle_close_time(r_ts, tf)
+                if c_close <= eval_time:
+                    av_eff = r_av if r_av is not None else c_close
+                    if av_eff.tzinfo is None:
+                        av_eff = av_eff.replace(tzinfo=timezone.utc)
+                    eligible.append((r_ts, max(av_eff, c_close)))
+                if len(eligible) >= n_bars:
+                    break
+            for r_ts, av_eff in reversed(eligible):
+                res = run_upstream_analysis_for_completed_candle(
+                    db,
+                    candle_timestamp=r_ts,
+                    timeframe=tf,
+                    candle_available_at=av_eff,
+                    symbol=sym,
+                    computed_at=eff_computed_at,
+                )
+                if res.get("status") == "COMPLETED":
+                    tf_stats["bars_processed"] += 1
+                    tf_stats["features_written"] += int(res.get("features_written", 0))
+                    tf_stats["structure_written"] += int(res.get("structure_written", 0))
+                    tf_stats["volatility_written"] += int(res.get("volatility_written", 0))
+                    total_processed += 1
+        by_tf[tf] = tf_stats
+
+    return {
+        "status": "COMPLETED",
+        "as_of_timestamp": eval_time.isoformat(),
+        "processed": total_processed,
+        "by_timeframe": by_tf,
     }

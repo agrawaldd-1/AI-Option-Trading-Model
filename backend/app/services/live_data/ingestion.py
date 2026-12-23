@@ -27,7 +27,10 @@ from app.services.live_data.gap_recovery import record_detected_gap, recover_gap
 from app.services.live_data.option_recorder import record_live_option_quote
 from app.services.live_data.tick_processor import LiveTickProcessor
 from app.services.live_data.shadow_inference import run_shadow_ml_inference
-from app.services.live_data.upstream_pipeline import run_upstream_analysis_for_completed_candle
+from app.services.live_data.upstream_pipeline import (
+    initialize_live_upstream_warmup,
+    run_upstream_analysis_for_completed_candle,
+)
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -117,6 +120,11 @@ class LiveIngestionWorkerManager:
                 )
             )
             db.commit()
+
+            try:
+                initialize_live_upstream_warmup(db, as_of_timestamp=datetime.now(timezone.utc))
+            except Exception:
+                db.rollback()
 
             last_overflow_seen = 0
             while not self._stop_event.is_set():
