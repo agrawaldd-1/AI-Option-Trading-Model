@@ -45,6 +45,18 @@ jobs:
           DATABASE_URL: postgresql+psycopg://nifty_user:nifty_dev_password@localhost:5432/nifty_options_ai
         run: alembic upgrade head
 
+      - name: Stage genuine frozen ML artifacts
+        working-directory: .
+        run: |
+          sudo mkdir -p /models/ml_artifacts
+          sudo cp -a models/ml_artifacts/bundle_cb12b16225ff /models/ml_artifacts/
+          sudo chmod -R a+rX /models/ml_artifacts
+          printf '%s  %s\n' \
+            'acc2c97787e0fcb4c6ac51481745dab3fb12e630e6c83d65aeac7e39ac598bd1' '/models/ml_artifacts/bundle_cb12b16225ff/full_99_baseline_control/binary_movement_pipeline.joblib' \
+            '906a5473700e41daa1c9054a249745fa02a9273cb18874a7286ac02f226a23d3' '/models/ml_artifacts/bundle_cb12b16225ff/full_99_baseline_control/binary_movement_calibrator_sigmoid.joblib' \
+            'e61c5a5e5b529675c072d6fdf38d76faaa808457c29372021d9b0b4a54c96a21' '/models/ml_artifacts/bundle_cb12b16225ff/full_99_baseline_control/feature_schema.json' \
+            | sha256sum -c -
+
       - name: Run backend tests
         env:
           DATABASE_URL: postgresql+psycopg://nifty_user:nifty_dev_password@localhost:5432/nifty_options_ai
