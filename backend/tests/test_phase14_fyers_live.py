@@ -583,3 +583,331 @@ def test_broker_live_and_holdout_readiness_endpoints():
         assert res.json()["execution_authorized"] is False
     finally:
         app.dependency_overrides.clear()
+
+
+def test_upstream_analysis_for_completed_candle_and_no_backdating():
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from app.models.features import MarketFeature
+    from app.models.instrument import Instrument
+    from app.models.market_candle import MarketCandle
+    from app.models.market_structure import StructureStateSnapshot
+    from app.models.phase9_intelligence import MarketContextSnapshot, VolatilitySnapshot
+    from app.services.live_data.upstream_pipeline import (
+        LIVE_UPSTREAM_FEATURE_VERSION,
+        LIVE_UPSTREAM_STRUCT_VERSION,
+        LIVE_UPSTREAM_VOL_VERSION,
+        run_upstream_analysis_for_completed_candle,
+    )
+
+    db = TestSessionLocal()
+    try:
+        inst = db.query(Instrument).filter(Instrument.symbol == "NSE:NIFTY50-INDEX").first()
+        if inst is None:
+            inst = Instrument(
+                provider="fyers",
+                provider_instrument_id="NSE:NIFTY50-INDEX",
+                exchange="NSE",
+                underlying="NIFTY",
+                symbol="NSE:NIFTY50-INDEX",
+                instrument_type="INDEX",
+                lot_size=1,
+                tick_size=0.05,
+                metadata_source="TEST_FIXTURE",
+            )
+            db.add(inst)
+            db.commit()
+            db.refresh(inst)
+
+        vix_inst = db.query(Instrument).filter(Instrument.symbol == "NSE:INDIAVIX").first()
+        if vix_inst is None:
+            vix_inst = Instrument(
+                provider="fyers",
+                provider_instrument_id="NSE:INDIAVIX-INDEX",
+                exchange="NSE",
+                underlying="INDIAVIX",
+                symbol="NSE:INDIAVIX",
+                instrument_type="INDEX",
+                lot_size=1,
+                tick_size=0.01,
+                metadata_source="TEST_FIXTURE",
+            )
+            db.add(vix_inst)
+            db.commit()
+            db.refresh(vix_inst)
+
+        base_ts = datetime(2026, 11, 14, 3, 45, tzinfo=timezone.utc)
+        for i in range(60):
+            ts = base_ts + timedelta(minutes=5 * i)
+            osc = (i % 7) * 12.0
+            db.execute(
+                pg_insert(MarketCandle)
+                .values(
+                    instrument_id=inst.id,
+                    timeframe="5m",
+                    timestamp=ts,
+                    available_at=ts + timedelta(minutes=5, seconds=1),
+                    open=24000.0 + osc,
+                    high=24018.0 + osc,
+                    low=23990.0 + osc,
+                    close=24008.0 + osc,
+                    volume=1000 + i,
+                    quality_status="VALID",
+                    provider="fyers",
+                    source_version="1.0.0-live",
+                )
+                .on_conflict_do_nothing(constraint="uq_market_candles_inst_tf_ts_prov")
+            )
+            db.execute(
+                pg_insert(MarketCandle)
+                .values(
+                    instrument_id=vix_inst.id,
+                    timeframe="5m",
+                    timestamp=ts,
+                    available_at=ts + timedelta(minutes=5, seconds=1),
+                    open=13.5,
+                    high=13.8,
+                    low=13.4,
+                    close=13.6 + 0.02 * (i % 5),
+                    volume=0,
+                    quality_status="VALID",
+                    provider="fyers",
+                    source_version="1.0.0-live",
+                )
+                .on_conflict_do_nothing(constraint="uq_market_candles_inst_tf_ts_prov")
+            )
+        db.commit()
+
+        target_ts = base_ts + timedelta(minutes=5 * 59)
+        avail_ts = target_ts + timedelta(minutes=5, seconds=1)
+        db.query(MarketFeature).filter(
+            MarketFeature.instrument_id == inst.id,
+            MarketFeature.timeframe == "5m",
+            MarketFeature.timestamp == target_ts,
+            MarketFeature.feature_version == LIVE_UPSTREAM_FEATURE_VERSION,
+        ).delete()
+        db.query(StructureStateSnapshot).filter(
+            StructureStateSnapshot.instrument_id == inst.id,
+            StructureStateSnapshot.timeframe == "5m",
+            StructureStateSnapshot.timestamp == target_ts,
+            StructureStateSnapshot.structure_version == LIVE_UPSTREAM_STRUCT_VERSION,
+        ).delete()
+        db.query(VolatilitySnapshot).filter(
+            VolatilitySnapshot.underlying == "NIFTY",
+            VolatilitySnapshot.timeframe == "5m",
+            VolatilitySnapshot.timestamp == target_ts,
+            VolatilitySnapshot.configuration_version == LIVE_UPSTREAM_VOL_VERSION,
+        ).delete()
+        db.query(MarketContextSnapshot).filter(
+            MarketContextSnapshot.underlying == "NIFTY",
+            MarketContextSnapshot.timeframe == "5m",
+            MarketContextSnapshot.configuration_version == LIVE_UPSTREAM_VOL_VERSION,
+        ).delete()
+        db.commit()
+
+        res = run_upstream_analysis_for_completed_candle(
+            db,
+            candle_timestamp=target_ts,
+            timeframe="5m",
+            candle_available_at=avail_ts,
+            symbol="NSE:NIFTY50-INDEX",
+        )
+        assert res["status"] == "COMPLETED"
+        assert res["features_written"] == 1
+        assert res["structure_written"] == 1
+        assert res["volatility_written"] == 1
+
+        feat = (
+            db.query(MarketFeature)
+            .filter(
+                MarketFeature.instrument_id == inst.id,
+                MarketFeature.timeframe == "5m",
+                MarketFeature.timestamp == target_ts,
+                MarketFeature.feature_version == LIVE_UPSTREAM_FEATURE_VERSION,
+            )
+            .first()
+        )
+        assert feat is not None
+        assert feat.available_at >= avail_ts
+
+        snap = (
+            db.query(StructureStateSnapshot)
+            .filter(
+                StructureStateSnapshot.instrument_id == inst.id,
+                StructureStateSnapshot.timeframe == "5m",
+                StructureStateSnapshot.timestamp == target_ts,
+                StructureStateSnapshot.structure_version == LIVE_UPSTREAM_STRUCT_VERSION,
+            )
+            .first()
+        )
+        assert snap is not None
+        assert snap.available_at >= avail_ts
+
+        vsnap = (
+            db.query(VolatilitySnapshot)
+            .filter(
+                VolatilitySnapshot.underlying == "NIFTY",
+                VolatilitySnapshot.timeframe == "5m",
+                VolatilitySnapshot.timestamp == target_ts,
+                VolatilitySnapshot.configuration_version == LIVE_UPSTREAM_VOL_VERSION,
+            )
+            .first()
+        )
+        assert vsnap is not None
+        assert vsnap.available_at >= avail_ts
+
+        mctx = (
+            db.query(MarketContextSnapshot)
+            .filter(
+                MarketContextSnapshot.underlying == "NIFTY",
+                MarketContextSnapshot.timeframe == "5m",
+                MarketContextSnapshot.configuration_version == LIVE_UPSTREAM_VOL_VERSION,
+            )
+            .order_by(MarketContextSnapshot.id.desc())
+            .first()
+        )
+        assert mctx is not None
+        assert mctx.as_of >= avail_ts
+    finally:
+        db.close()
+
+
+def test_worker_refuses_restart_while_previous_thread_alive(monkeypatch):
+    from app.services.live_data import ingestion as ing_mod
+
+    db = TestSessionLocal()
+    try:
+        s = Settings(
+            FYERS_DATA_ENABLED=True,
+            FYERS_CLIENT_ID="TESTCLIENT-100",
+            FYERS_SECRET_KEY="test-secret",
+            FYERS_REDIRECT_URI="http://127.0.0.1:8001/api/v1/broker/auth/callback",
+            FYERS_TOKEN_ENCRYPTION_KEY=Fernet.generate_key().decode(),
+        )
+        monkeypatch.setattr(ing_mod, "get_auth_status", lambda db_, settings_=None: {"authenticated": True})
+        monkeypatch.setattr(ing_mod._WORKER_MANAGER, "is_running", lambda: True)
+        res = ing_mod.start_live_ingestion_job(db, settings=s, spawn_worker=True)
+        assert res["started"] is False
+        assert res["status"] in ("ALREADY_RUNNING", "PREVIOUS_WORKER_THREAD_STILL_ALIVE")
+    finally:
+        db.close()
+
+
+def test_future_data_exclusion_and_parity_missing_predictions():
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from app.models.instrument import Instrument
+    from app.models.market_candle import MarketCandle
+    from app.services.live_data.feature_updates import compute_incremental_live_features
+    from app.services.live_data.parity import run_historical_vs_live_parity_audit
+
+    db = TestSessionLocal()
+    try:
+        inst = db.query(Instrument).filter(Instrument.symbol == "NSE:NIFTY50-INDEX").first()
+        if inst is None:
+            inst = Instrument(
+                symbol="NSE:NIFTY50-INDEX",
+                name="NIFTY 50",
+                exchange="NSE",
+                instrument_type="INDEX",
+                lot_size=1,
+                tick_size=0.05,
+                is_active=True,
+            )
+            db.add(inst)
+            db.commit()
+            db.refresh(inst)
+
+        future_ts = datetime(2026, 11, 11, 4, 0, tzinfo=timezone.utc)
+        db.execute(
+            pg_insert(MarketCandle)
+            .values(
+                instrument_id=inst.id,
+                timeframe="5m",
+                timestamp=future_ts,
+                available_at=future_ts + timedelta(minutes=10),
+                open=24100.0,
+                high=24110.0,
+                low=24090.0,
+                close=24105.0,
+                volume=500,
+                quality_status="VALID",
+                provider="fyers",
+                source_version="1.0.0-live",
+            )
+            .on_conflict_do_nothing(constraint="uq_market_candles_inst_tf_ts_prov")
+        )
+        db.commit()
+
+        fut_res = compute_incremental_live_features(
+            db,
+            candle_timestamp=future_ts,
+            as_of_timestamp=future_ts + timedelta(minutes=5),
+            bypass_safety_gate_for_test=True,
+        )
+        assert fut_res["status"] == "FAILED_CLOSED"
+        assert fut_res["reason"] == "CANDLE_FUTURE_AVAILABLE"
+
+        parity_res = run_historical_vs_live_parity_audit(db, sample_count=100)
+        assert parity_res["parity_passed"] is False
+    finally:
+        db.close()
+
+
+def test_persist_completed_candle_returning_and_indiavix_alias():
+    from app.models.market_candle import MarketCandle
+    from app.services.live_data.candle_aggregator import persist_completed_candle
+
+    db = TestSessionLocal()
+    try:
+        vix_inst = db.query(Instrument).filter(Instrument.symbol == "NSE:INDIAVIX").first()
+        if vix_inst is None:
+            vix_inst = Instrument(
+                provider="fyers",
+                provider_instrument_id="NSE:INDIAVIX-INDEX",
+                exchange="NSE",
+                underlying="INDIAVIX",
+                symbol="NSE:INDIAVIX",
+                instrument_type="INDEX",
+                lot_size=1,
+                tick_size=0.01,
+                metadata_source="TEST_FIXTURE",
+            )
+            db.add(vix_inst)
+            db.commit()
+            db.refresh(vix_inst)
+
+        ts = datetime(2026, 11, 16, 4, 0, tzinfo=timezone.utc)
+        db.query(MarketCandle).filter(
+            MarketCandle.instrument_id == vix_inst.id,
+            MarketCandle.timeframe == "5m",
+            MarketCandle.timestamp == ts,
+        ).delete()
+        db.commit()
+
+        bar = {
+            "symbol": "NSE:INDIAVIX-INDEX",
+            "timeframe": "5m",
+            "timestamp": ts,
+            "available_at": ts + timedelta(minutes=5, seconds=1),
+            "open": 13.5,
+            "high": 13.8,
+            "low": 13.4,
+            "close": 13.6,
+            "volume": 0,
+            "completed": True,
+            "quality_status": "VALID",
+        }
+        assert persist_completed_candle(db, bar) is True
+        assert persist_completed_candle(db, bar) is False
+
+        stored = (
+            db.query(MarketCandle)
+            .filter(
+                MarketCandle.instrument_id == vix_inst.id,
+                MarketCandle.timeframe == "5m",
+                MarketCandle.timestamp == ts,
+            )
+            .first()
+        )
+        assert stored is not None
+    finally:
+        db.close()

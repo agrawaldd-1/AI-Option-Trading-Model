@@ -27,6 +27,7 @@ def run_shadow_ml_inference(
     as_of_timestamp: datetime | None = None,
     candle_timestamp: datetime | None = None,
     max_staleness_seconds: float = 900.0,
+    live_upstream_mode: bool = False,
     persist_audit: bool = True,
     bypass_safety_gate_for_test: bool = False,
 ) -> dict[str, Any]:
@@ -73,15 +74,52 @@ def run_shadow_ml_inference(
         max_staleness_seconds=max_staleness_seconds,
         candle_timestamp=candle_timestamp,
         as_of_timestamp=eval_time,
+        live_upstream_mode=live_upstream_mode,
         persist_ledger=persist_audit,
         bypass_safety_gate_for_test=bypass_safety_gate_for_test,
     )
     if strat_res.get("status") != "READY":
+        reason = strat_res.get("reason", "LIVE_STRATEGY_FAILED_CLOSED")
+        raw_dec_ts = strat_res.get("decision_timestamp")
+        fail_dec_ts = datetime.fromisoformat(raw_dec_ts) if raw_dec_ts else candle_timestamp
+        if persist_audit and fail_dec_ts is not None:
+            if fail_dec_ts.tzinfo is None:
+                fail_dec_ts = fail_dec_ts.replace(tzinfo=timezone.utc)
+            stmt = (
+                pg_insert(MLResearchDecisionLog)
+                .values(
+                    mode="LIVE_SHADOW",
+                    as_of_timestamp=eval_time,
+                    inference_timestamp=eval_time,
+                    decision_timestamp=fail_dec_ts,
+                    available_at=eval_time,
+                    model_uid=cand["model_uid"],
+                    model_version=policy["policy_version"],
+                    policy_version=policy["policy_version"],
+                    horizon_minutes=15,
+                    raw_movement_score=None,
+                    calibrated_movement_probability=None,
+                    threshold_value=float(policy["operating_point"]["threshold_value"]),
+                    strategy_direction="NO_TRADE",
+                    strategy_name="LIVE_PIPELINE_FAIL_CLOSED",
+                    decision="REJECTED",
+                    rejection_reasons_json=[reason],
+                    feature_provenance_json={
+                        "source": "ONLINE_LIVE_PIPELINE",
+                        "live_upstream_mode": live_upstream_mode,
+                    },
+                    execution_authorized=False,
+                    created_at=datetime.now(timezone.utc),
+                )
+                .on_conflict_do_nothing(constraint="uq_ml_res_dec_audit")
+            )
+            db.execute(stmt)
+            db.commit()
         return {
             "status": "FAILED_CLOSED",
             "decision": "REJECTED",
-            "reason": strat_res.get("reason", "LIVE_STRATEGY_FAILED_CLOSED"),
-            "rejection_reasons": [strat_res.get("reason", "LIVE_STRATEGY_FAILED_CLOSED")],
+            "reason": reason,
+            "rejection_reasons": [reason],
             "execution_authorized": False,
         }
 

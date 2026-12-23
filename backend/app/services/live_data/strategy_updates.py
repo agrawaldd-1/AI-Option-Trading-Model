@@ -349,6 +349,7 @@ def evaluate_live_strategy_on_completed_candle(
     max_staleness_seconds: float = 900.0,
     candle_timestamp: datetime | None = None,
     as_of_timestamp: datetime | None = None,
+    live_upstream_mode: bool = False,
     persist_ledger: bool = True,
     bypass_safety_gate_for_test: bool = False,
 ) -> dict[str, Any]:
@@ -371,6 +372,7 @@ def evaluate_live_strategy_on_completed_candle(
         max_staleness_seconds=max_staleness_seconds,
         candle_timestamp=candle_timestamp,
         as_of_timestamp=as_of_timestamp,
+        live_upstream_mode=live_upstream_mode,
         bypass_safety_gate_for_test=bypass_safety_gate_for_test,
     )
     if feat_res.get("status") != "READY":

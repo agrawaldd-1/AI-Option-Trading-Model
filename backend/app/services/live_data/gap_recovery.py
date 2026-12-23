@@ -123,9 +123,10 @@ def recover_gaps_from_provider(
                     quality_status="VALID",
                 )
                 .on_conflict_do_nothing(constraint="uq_market_candles_inst_tf_ts_prov")
+                .returning(MarketCandle.id)
             )
-            ins = db.execute(stmt)
-            candles_persisted += int(ins.rowcount or 0)
+            if db.execute(stmt).scalar_one_or_none() is not None:
+                candles_persisted += 1
 
         if matched:
             gap.recovered = True

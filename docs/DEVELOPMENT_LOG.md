@@ -434,3 +434,26 @@
   - `evaluated_count`: `100`, `max_feature_diff`: `0.0`, `feature_mismatches_count`: `0`
   - `strategy_mismatches_count`: `0`, `max_raw_score_diff`: `0.0`, `max_calibrated_prob_diff`: `0.0`, `parity_passed`: `true`
 - **Safety Locks**: `LIVE_TRADING_ENABLED=false`, `FYERS_DATA_ENABLED=false`, `FYERS_ORDER_EXECUTION_ENABLED=false`, `LIVE_PIPELINE_INFERENCE_ENABLED=false`, `execution_authorized=false`, `training_authorized=false`, `production_approved=false`, `phase15_authorized=false`.
+
+
+## Phase 14.4.1 — Continuous Live Pipeline and Independent Parity Verification
+- **Base Commit**: `019e8f911a43c0c90075dc5baa47872c794fba3a`
+- **Implemented**:
+  - Added event-driven `backend/app/services/live_data/upstream_pipeline.py` reusing Phase 4, 5, 6, 7, and 9 engines on a bounded 250-bar window, enforcing `available_at >= max(base_avail, now_utc)` (never backdating), `db.begin_nested()` savepoints per engine, `pd.Timestamp` / `Decimal` / NumPy JSON serialization, `_resolve_instrument` alias resolution (`NSE:INDIAVIX-INDEX` -> `NSE:INDIAVIX`), and full NOT NULL columns + unique constraints (`uq_structure_snapshots_identity`, `uq_vol_snap_id`, `uq_mcs_id`)
+  - Rewrote `backend/app/services/live_data/feature_updates.py` to compute all 99 canonical features over a bounded 180-bar window with `live_upstream_mode`, matching `point_in_time.py` identically (`func.greatest(available_at, confirmed_at)` and strict `>` window lower bounds for `DetectedPattern`, `DetectedChartPattern`, and `DetectedSetup`)
+  - Rewrote `backend/app/services/live_data/parity.py` to run `compute_incremental_live_features` independently (no reference dataframe passed in) and require `scored_count >= sample_count`, `missing_predictions_count == 0`, strategy parity, and `max_abs_diff <= 1e-6`
+  - Hardened `backend/app/services/live_data/ingestion.py`, `candle_aggregator.py`, `gap_recovery.py`, `strategy_updates.py`, and `shadow_inference.py`: replaced psycopg3 `rowcount` checks with `.returning(MarketCandle.id)`, added `PREVIOUS_WORKER_THREAD_STILL_ALIVE` restart refusal, isolated upstream analysis exceptions with `db.rollback()`, forwarded `live_upstream_mode=True` to live shadow inference, and added durable fail-closed `LIVE_SHADOW` `MLResearchDecisionLog` persistence
+  - Added contract-specific `causal_contracts_covered` check in `backend/app/services/backtesting/data_loader.py`
+  - Added Phase 14.4.1 regression tests in `backend/tests/test_phase14_fyers_live.py` covering `MarketFeature` (with `pd.Timestamp` columns), `StructureStateSnapshot`, `VolatilitySnapshot`, `MarketContextSnapshot` persistence with no backdating, `PREVIOUS_WORKER_THREAD_STILL_ALIVE`, `CANDLE_FUTURE_AVAILABLE`, `parity_passed` failure on missing predictions, and `persist_completed_candle` returning / `NSE:INDIAVIX` alias resolution
+- **Independent Parity Audit (100 Development Timestamps)**:
+  - `evaluated_count`: `100`, `scored_count`: `100`, `target_count`: `100`, `missing_predictions_count`: `0`
+  - `max_feature_diff`: `0.0`, `optional_missing_total`: `0`, `feature_mismatches_count`: `0`
+  - `strategy_mismatches_count`: `0`, `max_raw_score_diff`: `0.0`, `max_calibrated_prob_diff`: `0.0`, `prediction_mismatches_count`: `0`, `parity_passed`: `true`
+- **Market-Hours Live E2E Validation Record (2026-12-23 IST)**:
+  - **Run 1 (`live_a9100dd142f2`, 13:59–14:30 IST)**: `33,893` events, `17,774` option quotes, `40` live `5m`/`15m` candles across 6 consecutive 5m intervals, `0` overflows, `0` gaps, `51.98 ms` avg / `185.29 ms` max delay; uncovered psycopg3 `rowcount == -1` and `NSE:INDIAVIX-INDEX` alias mismatch.
+  - **Run 2 (`live_4d636b163cf0`, 14:36–15:07 IST)**: `14,557` events, `7,549` option quotes, `6` persisted `5m` candles including `NSE:INDIAVIX`, `2` `ONLINE_LIVE_FEATURES_V1` rows, `1` `LIVE_SHADOW` `MLResearchDecisionLog` (`REJECTED`: `MISSING_MANDATORY_FEATURE_HISTORY`), `51.12 ms` avg / `130.15 ms` max delay; uncovered `pd.Timestamp` JSON serialization (`swing_high_event_ts`/`swing_low_event_ts`) and missing NOT NULL columns on `StructureStateSnapshot`/`VolatilitySnapshot`/`MarketContextSnapshot` (both fixed and verified in isolated regression test).
+  - **Run 3 (`live_2adc645ddbb2`, 15:10–15:26 IST)**: failed at SDK handshake with `SSL: CERTIFICATE_VERIFY_FAILED` immediately prior to 15:30 IST NSE close; clean post-fix 6-interval live confirmation remains pending next NSE trading session (TLS verification kept intact).
+- **Test Verification**:
+  - Backend: `171 passed, 24 warnings` (`pytest -v`)
+  - Frontend: `12 passed (12)` files, `14 passed (14)` tests (`vitest --run`) + `vite build` succeeded (`362.12 kB`)
+- **Safety Locks**: `LIVE_TRADING_ENABLED=false`, `FYERS_DATA_ENABLED=false`, `FYERS_ORDER_EXECUTION_ENABLED=false`, `LIVE_PIPELINE_INFERENCE_ENABLED=false`, `execution_authorized=false`, `training_authorized=false`, `production_approved=false`, `phase15_authorized=false`, `holdout_status=INDEPENDENT_HOLDOUT_PENDING`.

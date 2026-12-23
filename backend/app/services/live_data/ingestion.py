@@ -26,6 +26,8 @@ from app.services.live_data.candle_aggregator import (
 from app.services.live_data.gap_recovery import record_detected_gap, recover_gaps_from_provider
 from app.services.live_data.option_recorder import record_live_option_quote
 from app.services.live_data.tick_processor import LiveTickProcessor
+from app.services.live_data.shadow_inference import run_shadow_ml_inference
+from app.services.live_data.upstream_pipeline import run_upstream_analysis_for_completed_candle
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -291,8 +293,20 @@ def process_queued_ticks(
             open_interest=res.get("open_interest"),
         )
         if completed_5m is not None:
-            if persist_completed_candle(db, completed_5m):
+            persisted_5m = persist_completed_candle(db, completed_5m)
+            if persisted_5m:
                 candles += 1
+                if sym in ("NSE:NIFTY50-INDEX", "NSE:INDIAVIX-INDEX"):
+                    try:
+                        run_upstream_analysis_for_completed_candle(
+                            db,
+                            candle_timestamp=completed_5m["timestamp"],
+                            timeframe="5m",
+                            candle_available_at=completed_5m.get("available_at"),
+                            symbol=sym,
+                        )
+                    except Exception:
+                        db.rollback()
             for tf in ("15m", "1h", "1d"):
                 htf_bars = aggregate_higher_timeframes_from_5m(
                     [b for b in agg.completed if b["symbol"] == sym], tf
@@ -300,6 +314,28 @@ def process_queued_ticks(
                 for hb in htf_bars:
                     if persist_completed_candle(db, hb):
                         candles += 1
+                        if sym in ("NSE:NIFTY50-INDEX", "NSE:INDIAVIX-INDEX"):
+                            try:
+                                run_upstream_analysis_for_completed_candle(
+                                    db,
+                                    candle_timestamp=hb["timestamp"],
+                                    timeframe=tf,
+                                    candle_available_at=hb.get("available_at"),
+                                    symbol=sym,
+                                )
+                            except Exception:
+                                db.rollback()
+            if persisted_5m and sym == "NSE:NIFTY50-INDEX" and get_settings().LIVE_PIPELINE_INFERENCE_ENABLED:
+                try:
+                    run_shadow_ml_inference(
+                        db,
+                        as_of_timestamp=datetime.now(timezone.utc),
+                        candle_timestamp=completed_5m["timestamp"],
+                        live_upstream_mode=True,
+                        persist_audit=True,
+                    )
+                except Exception:
+                    pass
 
         if raw.get("bid_price") is not None and raw.get("ask_price") is not None:
             inst = db.execute(select(Instrument).where(Instrument.symbol == sym).limit(1)).scalar_one_or_none()
@@ -403,8 +439,21 @@ def start_live_ingestion_job(
     db.add(job)
     db.commit()
 
+    if _WORKER_MANAGER.is_running():
+        return {
+            "started": False,
+            "status": "PREVIOUS_WORKER_THREAD_STILL_ALIVE",
+            "reason": "Previous worker thread is still shutting down; refusing restart.",
+        }
+
     if spawn_worker:
-        _WORKER_MANAGER.start_background(job_uid, syms, settings=s)
+        started_bg = _WORKER_MANAGER.start_background(job_uid, syms, settings=s)
+        if not started_bg:
+            return {
+                "started": False,
+                "status": "PREVIOUS_WORKER_THREAD_STILL_ALIVE",
+                "reason": "Previous worker thread is still active.",
+            }
     return {"started": True, "job_uid": job_uid, "status": "RUNNING", "symbols": syms}
 
 
@@ -487,9 +536,10 @@ def trigger_historical_catchup_sync(
                         available_at=c.timestamp + timedelta(minutes=5),
                     )
                     .on_conflict_do_nothing(constraint="uq_market_candles_inst_tf_ts_prov")
+                    .returning(MarketCandle.id)
                 )
-                ins = db.execute(stmt)
-                candles_persisted += int(ins.rowcount or 0)
+                if db.execute(stmt).scalar_one_or_none() is not None:
+                    candles_persisted += 1
         job.candles_persisted = candles_persisted
         job.status = "COMPLETED"
         job.completed_at = datetime.now(timezone.utc)

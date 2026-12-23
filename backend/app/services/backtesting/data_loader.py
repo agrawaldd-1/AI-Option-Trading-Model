@@ -127,9 +127,10 @@ def check_historical_execution_data_readiness(
         ).scalar_one()
     )
 
-    # Count sessions with causal entry/exit quote availability (>= 2 distinct timestamps) and verified contract metadata
-    causal_sess_rows = db.execute(
+    # Count sessions & distinct contracts with causal entry/exit quote availability (>= 2 distinct timestamps) and verified contract metadata
+    causal_contract_rows = db.execute(
         select(
+            OptionQuote.instrument_id,
             func.date(OptionQuote.exchange_timestamp).label("q_date"),
             func.count(func.distinct(OptionQuote.exchange_timestamp)).label("ts_cnt"),
         )
@@ -148,9 +149,10 @@ def check_historical_execution_data_readiness(
             Instrument.lot_size.is_not(None),
             Instrument.lot_size > 0,
         )
-        .group_by(func.date(OptionQuote.exchange_timestamp))
+        .group_by(OptionQuote.instrument_id, func.date(OptionQuote.exchange_timestamp))
     ).all()
-    causal_entry_exit_sessions = sum(1 for r in causal_sess_rows if int(r.ts_cnt) >= 2)
+    causal_entry_exit_sessions = len({r.q_date for r in causal_contract_rows if int(r.ts_cnt) >= 2})
+    causal_contracts_covered = len({int(r.instrument_id) for r in causal_contract_rows if int(r.ts_cnt) >= 2})
     session_cov = round(intraday_sessions / max(nifty_sessions, 1), 4)
 
     is_ready = (
@@ -182,6 +184,7 @@ def check_historical_execution_data_readiness(
         "intraday_executable_option_quotes_count": intraday_exec_quotes_count,
         "liquidity_covered_quotes_count": liquidity_covered_count,
         "causal_entry_exit_sessions": causal_entry_exit_sessions,
+        "causal_contracts_covered": causal_contracts_covered,
         "metadata_provenance_verified": eod_snapshots_v101 > 0,
         "per_session_intraday_execution_coverage": session_cov,
         "missing_requirements": missing,

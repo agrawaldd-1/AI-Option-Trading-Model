@@ -245,6 +245,16 @@ def aggregate_higher_timeframes_from_5m(
     return out
 
 
+def _resolve_instrument(db: Session, symbol: str) -> Instrument | None:
+    """Resolve live FYERS symbols to existing database Instrument rows."""
+    alias_map: dict[str, tuple[str, ...]] = {
+        "NSE:INDIAVIX-INDEX": ("NSE:INDIAVIX-INDEX", "NSE:INDIAVIX"),
+        "NSE:NIFTY50-INDEX": ("NSE:NIFTY50-INDEX", "NIFTY"),
+    }
+    candidates = alias_map.get(symbol, (symbol,))
+    return db.execute(select(Instrument).where(Instrument.symbol.in_(candidates)).limit(1)).scalar_one_or_none()
+
+
 def persist_completed_candle(
     db: Session,
     bar: dict[str, Any],
@@ -254,7 +264,7 @@ def persist_completed_candle(
     """Idempotently persist a completed VALID candle with actual availability provenance into MarketCandle."""
     if not bar.get("completed") or bar.get("quality_status", "VALID") != "VALID":
         return False
-    inst = db.execute(select(Instrument).where(Instrument.symbol == bar["symbol"]).limit(1)).scalar_one_or_none()
+    inst = _resolve_instrument(db, bar["symbol"])
     if inst is None:
         return False
     avail = bar.get("available_at")
@@ -276,10 +286,11 @@ def persist_completed_candle(
             available_at=avail,
         )
         .on_conflict_do_nothing(constraint="uq_market_candles_inst_tf_ts_prov")
+        .returning(MarketCandle.id)
     )
-    res = db.execute(stmt)
+    inserted_id = db.execute(stmt).scalar_one_or_none()
     db.commit()
-    return int(res.rowcount or 0) > 0
+    return inserted_id is not None
 
 
 def reconcile_live_candles_with_historical(
