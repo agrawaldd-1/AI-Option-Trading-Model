@@ -20,6 +20,7 @@ EXPECTED_CANDIDATE_DIRS = (
 )
 PRIMARY_CANDIDATE_UID_PREFIX = "full_99_baseline_control_binary_lr_"
 _LOAD_LOCK = threading.Lock()
+_ARTIFACT_CACHE: dict[str, tuple[int, int, Any]] = {}
 
 
 def compute_file_sha256(path: Path) -> str:
@@ -33,18 +34,29 @@ def compute_file_sha256(path: Path) -> str:
 def load_portable_artifact(path: Path) -> Any:
     """
     Load an actual joblib artifact (including CalibratedClassifierCV wrapping
-    MulticlassToBinaryMoveWrapper) without a plain pickle fallback or file mutation.
+    MulticlassToBinaryMoveWrapper) once per process without a plain pickle fallback
+    or file mutation.
     """
     import joblib  # type: ignore[import-not-found]
 
+    resolved = str(path.resolve())
+    st = path.stat()
+    sig = (st.st_mtime_ns, st.st_size)
+
     with _LOAD_LOCK:
+        cached = _ARTIFACT_CACHE.get(resolved)
+        if cached is not None and cached[0] == sig[0] and cached[1] == sig[1]:
+            return cached[2]
+
         main_mod = sys.modules.get("__main__")
         had_attr = main_mod is not None and hasattr(main_mod, "MulticlassToBinaryMoveWrapper")
         prev_attr = getattr(main_mod, "MulticlassToBinaryMoveWrapper", None) if had_attr else None
         if main_mod is not None and not had_attr:
             setattr(main_mod, "MulticlassToBinaryMoveWrapper", MulticlassToBinaryMoveWrapper)
         try:
-            return joblib.load(path)
+            obj = joblib.load(path)
+            _ARTIFACT_CACHE[resolved] = (sig[0], sig[1], obj)
+            return obj
         finally:
             if main_mod is not None and not had_attr:
                 delattr(main_mod, "MulticlassToBinaryMoveWrapper")

@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import pyarrow.parquet as pq
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -33,6 +32,8 @@ def _categorize_file(path: Path) -> str:
 
 
 def _audit_parquet(path: Path) -> dict[str, Any]:
+    import pyarrow.parquet as pq
+
     pf = pq.ParquetFile(path)
     meta = pf.metadata
     cols = pf.schema_arrow.names
