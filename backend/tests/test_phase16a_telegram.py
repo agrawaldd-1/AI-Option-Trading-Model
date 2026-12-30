@@ -178,3 +178,21 @@ def test_logging_redacts_telegram_bot_url_and_quiets_httpx():
     rec = logging.LogRecord("httpx", logging.INFO, "", 0, "%s", (raw,), None)
     SensitiveDataRedactionFilter().filter(rec)
     assert "AABBCCDDEEFFGGHHIIJJKKLLMMNNOOPPQQRR" not in rec.getMessage()
+
+    # Exception traceback redaction
+    from app.core.logging import RedactingFormatter
+
+    fmt = RedactingFormatter()
+    try:
+        raise RuntimeError(
+            "Request failed for https://api.telegram.org/bot123456789:AABBCCDDEEFFGGHHIIJJKKLLMMNNOOPPQQRR/sendMessage "
+            "X-Scheduler-Secret: sched12345678 postgresql://u:dbpass@host/db"
+        )
+    except RuntimeError as exc:
+        import sys
+
+        exc_rec = logging.LogRecord("app.test", logging.ERROR, "", 0, "Unhandled: %s", (exc,), sys.exc_info())
+        formatted = fmt.format(exc_rec)
+        assert "AABBCCDDEEFFGGHHIIJJKKLLMMNNOOPPQQRR" not in formatted
+        assert "sched12345678" not in formatted
+        assert "dbpass@" not in formatted
