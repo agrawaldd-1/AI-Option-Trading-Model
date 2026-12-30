@@ -24,11 +24,13 @@ class Settings(BaseSettings):
     DATABASE_URL: str = (
         "postgresql+psycopg://nifty_user:nifty_dev_password@localhost:5432/nifty_options_ai"
     )
+    DB_PROFILE: Literal["LOCAL_RESEARCH", "CLOUD_OPERATIONAL"] = "LOCAL_RESEARCH"
     DB_POOL_SIZE: int = Field(default=3, ge=1, le=20)
     DB_MAX_OVERFLOW: int = Field(default=2, ge=0, le=20)
     DB_POOL_RECYCLE: int = Field(default=300, ge=30, le=3600)
     MEMORY_WARN_MB: float = Field(default=420.0, ge=64.0, le=8192.0)
     DB_STORAGE_WARN_MB: float = Field(default=800.0, ge=50.0, le=100000.0)
+    DB_STORAGE_CRITICAL_MB: float = Field(default=920.0, ge=50.0, le=100000.0)
     CORS_ORIGINS: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
@@ -68,6 +70,10 @@ class Settings(BaseSettings):
     TELEGRAM_MAX_RETRIES: int = Field(default=3, ge=0, le=5)
     TELEGRAM_RATE_LIMIT_PER_MIN: int = Field(default=20, ge=1, le=60)
     TELEGRAM_DEDUP_WINDOW_SEC: int = Field(default=300, ge=0, le=3600)
+
+    # Cloud Scheduler Settings (Phase 17A)
+    SCHEDULER_SECRET: str = ""
+    SCHEDULER_REPLAY_WINDOW_SEC: int = Field(default=300, ge=30, le=900)
 
     @field_validator("CORS_ORIGINS", "TELEGRAM_ALLOWED_CHAT_IDS", mode="before")
     @classmethod

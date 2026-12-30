@@ -1,0 +1,55 @@
+services:
+  - type: web
+    name: nifty-options-ai-backend
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile.prod
+    dockerContext: .
+    healthCheckPath: /api/v1/health/live
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: DB_PROFILE
+        value: CLOUD_OPERATIONAL
+      - key: LIVE_TRADING_ENABLED
+        value: "false"
+      - key: FYERS_ORDER_EXECUTION_ENABLED
+        value: "false"
+      - key: FYERS_DATA_ENABLED
+        value: "false"
+      - key: LIVE_PIPELINE_INFERENCE_ENABLED
+        value: "false"
+      - key: FYERS_WEBSOCKET_ENABLED
+        value: "false"
+      - key: TELEGRAM_ALERTS_ENABLED
+        value: "true"
+      - key: DB_POOL_SIZE
+        value: "3"
+      - key: DB_MAX_OVERFLOW
+        value: "2"
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: RISK_OPERATOR_API_KEY
+        sync: false
+      - key: SCHEDULER_SECRET
+        sync: false
+      - key: FYERS_CLIENT_ID
+        sync: false
+      - key: FYERS_SECRET_KEY
+        sync: false
+      - key: FYERS_REDIRECT_URI
+        sync: false
+      - key: FYERS_TOKEN_ENCRYPTION_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false

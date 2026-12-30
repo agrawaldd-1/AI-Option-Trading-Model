@@ -1,3 +1,4 @@
+import hmac
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
@@ -52,7 +53,14 @@ def telegram_webhook(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     s = get_settings()
-    if s.TELEGRAM_WEBHOOK_SECRET and x_telegram_bot_api_secret_token != s.TELEGRAM_WEBHOOK_SECRET:
+    if not s.TELEGRAM_WEBHOOK_SECRET:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="TELEGRAM_WEBHOOK_SECRET is required for webhook authentication.",
+        )
+    if not x_telegram_bot_api_secret_token or not hmac.compare_digest(
+        x_telegram_bot_api_secret_token, s.TELEGRAM_WEBHOOK_SECRET
+    ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid webhook secret.")
     msg = update.get("message") or update.get("edited_message") or {}
     chat = msg.get("chat") or {}
