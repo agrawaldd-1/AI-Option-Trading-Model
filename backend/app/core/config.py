@@ -71,6 +71,10 @@ class Settings(BaseSettings):
     TELEGRAM_RATE_LIMIT_PER_MIN: int = Field(default=20, ge=1, le=60)
     TELEGRAM_DEDUP_WINDOW_SEC: int = Field(default=300, ge=0, le=3600)
 
+    # Cloud Scheduler Settings (Phase 17A)
+    SCHEDULER_SECRET: str = ""
+    SCHEDULER_REPLAY_WINDOW_SEC: int = Field(default=300, ge=30, le=900)
+
     @field_validator("CORS_ORIGINS", "TELEGRAM_ALLOWED_CHAT_IDS", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: str | list[str]) -> list[str]:

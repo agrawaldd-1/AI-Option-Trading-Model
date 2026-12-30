@@ -14,6 +14,7 @@ from app.api.v1.notifications import router as notifications_router
 from app.api.v1.options import router as options_router
 from app.api.v1.patterns import router as patterns_router
 from app.api.v1.risk import router as risk_router
+from app.api.v1.scheduler import router as scheduler_router
 from app.api.v1.setups import router as setups_router
 from app.api.v1.strategies import router as strategies_router
 from app.api.v1.structure import router as structure_router
@@ -41,3 +42,4 @@ api_router.include_router(backtesting_router)
 api_router.include_router(broker_router)
 api_router.include_router(live_router)
 api_router.include_router(notifications_router)
+api_router.include_router(scheduler_router)
