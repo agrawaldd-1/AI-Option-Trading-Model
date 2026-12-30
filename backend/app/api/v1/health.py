@@ -28,7 +28,7 @@ class HealthResponse(BaseModel):
     timestamp: str
 
 
-@router.get("/health", response_model=HealthResponse, status_code=status.HTTP_200_OK)
+@router.api_route("/health", methods=["GET", "HEAD"], response_model=HealthResponse, status_code=status.HTTP_200_OK)
 def health_check(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
@@ -61,7 +61,7 @@ def health_check(
     return payload
 
 
-@router.get("/health/live", status_code=status.HTTP_200_OK)
+@router.api_route("/health/live", methods=["GET", "HEAD"], status_code=status.HTTP_200_OK)
 def health_live(settings: Settings = Depends(get_settings)) -> dict[str, Any]:
     """Minimal public liveness probe."""
     return {
@@ -71,7 +71,7 @@ def health_live(settings: Settings = Depends(get_settings)) -> dict[str, Any]:
     }
 
 
-@router.get("/health/ready", response_model=None, status_code=status.HTTP_200_OK)
+@router.api_route("/health/ready", methods=["GET", "HEAD"], response_model=None, status_code=status.HTTP_200_OK)
 def health_ready(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),

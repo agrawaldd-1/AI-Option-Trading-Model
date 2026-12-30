@@ -20,10 +20,12 @@ def test_health_live_ready_and_telemetry_auth(monkeypatch):
     assert r_live.status_code == 200
     assert r_live.json()["status"] == "ok"
     assert r_live.json()["live_trading_enabled"] is False
+    assert client.head("/api/v1/health/live").status_code == 200
 
     r_ready = client.get("/api/v1/health/ready")
     assert r_ready.status_code == 200
     assert r_ready.json()["status"] == "ready"
+    assert client.head("/api/v1/health/ready").status_code == 200
 
     assert client.get("/api/v1/health/telemetry").status_code == 401
     r_tel = client.get(

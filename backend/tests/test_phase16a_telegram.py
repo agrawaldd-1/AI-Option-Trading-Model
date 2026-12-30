@@ -159,3 +159,22 @@ def test_telegram_api_endpoints_auth_and_webhook_secret(monkeypatch):
         json={"message": {"chat": {"id": int(s.TELEGRAM_CHAT_ID)}, "text": "/status"}},
     )
     assert r_missing_sec.status_code == 503
+
+
+def test_logging_redacts_telegram_bot_url_and_quiets_httpx():
+    import logging
+    from app.core.logging import SensitiveDataRedactionFilter, redact_sensitive_text, setup_logging
+
+    setup_logging("INFO")
+    assert logging.getLogger("httpx").level >= logging.WARNING
+    assert logging.getLogger("httpcore").level >= logging.WARNING
+
+    raw = 'HTTP Request: POST https://api.telegram.org/bot123456789:AABBCCDDEEFFGGHHIIJJKKLLMMNNOOPPQQRR/sendMessage "HTTP/1.1 200 OK" Authorization: Bearer secret123 postgresql+psycopg://u:pw@db/n'
+    redacted = redact_sensitive_text(raw)
+    assert "AABBCCDDEEFFGGHHIIJJKKLLMMNNOOPPQQRR" not in redacted
+    assert "secret123" not in redacted
+    assert "pw@" not in redacted
+
+    rec = logging.LogRecord("httpx", logging.INFO, "", 0, "%s", (raw,), None)
+    SensitiveDataRedactionFilter().filter(rec)
+    assert "AABBCCDDEEFFGGHHIIJJKKLLMMNNOOPPQQRR" not in rec.getMessage()
