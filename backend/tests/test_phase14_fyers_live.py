@@ -1394,14 +1394,34 @@ def test_holdout_readiness_matches_live_canonical_feature_timestamps():
 
 
 def test_session_5m_bars_for_htf_enables_mid_hour_1h_aggregation():
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from app.models.market_candle import MarketCandle
     from app.services.live_data.candle_aggregator import aggregate_higher_timeframes_from_5m
     from app.services.live_data.ingestion import _session_5m_bars_for_htf
 
-    TestSessionLocal = _setup_test_db()
     db = TestSessionLocal()
     try:
-        nifty = _seed_instrument(db, "NSE:NIFTY50-INDEX", "INDEX")
-        vix = _seed_instrument(db, "NSE:INDIAVIX", "INDEX")
+        def _get_or_create(sym: str) -> Instrument:
+            row = db.query(Instrument).filter(Instrument.symbol == sym).first()
+            if row is None:
+                row = Instrument(
+                    provider="fyers",
+                    provider_instrument_id=sym,
+                    exchange="NSE",
+                    underlying="NIFTY" if "NIFTY" in sym else "INDIAVIX",
+                    symbol=sym,
+                    instrument_type="INDEX",
+                    lot_size=1,
+                    tick_size=0.05,
+                    metadata_source="TEST_FIXTURE",
+                )
+                db.add(row)
+                db.commit()
+                db.refresh(row)
+            return row
+
+        nifty = _get_or_create("NSE:NIFTY50-INDEX")
+        vix = _get_or_create("NSE:INDIAVIX")
         sess_start_utc = datetime(2026, 12, 30, 3, 45, tzinfo=timezone.utc)  # 09:15 IST
         for inst in (nifty, vix):
             for k in range(12):
@@ -1429,9 +1449,10 @@ def test_session_5m_bars_for_htf_enables_mid_hour_1h_aggregation():
         last_ts = sess_start_utc + timedelta(minutes=55)  # 10:10 IST (completes 09:15-10:15 1h bar)
         nifty_bars = _session_5m_bars_for_htf(db, symbol="NSE:NIFTY50-INDEX", as_of_5m_ts=last_ts)
         assert len(nifty_bars) == 12
-        htf = aggregate_higher_timeframes_from_5m(nifty_bars)
-        assert [b["timeframe"] for b in htf].count("1h") == 1
-        assert [b["timeframe"] for b in htf].count("15m") >= 1
+        htf_1h = aggregate_higher_timeframes_from_5m(nifty_bars, "1h")
+        htf_15m = aggregate_higher_timeframes_from_5m(nifty_bars, "15m")
+        assert len(htf_1h) == 1
+        assert len(htf_15m) >= 1
 
         # Verify VIX symbol alias resolution (NSE:INDIAVIX-INDEX -> NSE:INDIAVIX)
         vix_bars = _session_5m_bars_for_htf(db, symbol="NSE:INDIAVIX-INDEX", as_of_5m_ts=last_ts)
