@@ -18,7 +18,11 @@ from app.models.live_data import LiveFeedHealth, LiveIngestionJob
 from app.models.ml import MLResearchDecisionLog
 from app.services.broker.fyers.authentication import get_auth_status
 from app.services.cloud_db import check_db_capacity_guard
-from app.services.live_data.ingestion import start_live_ingestion_job, stop_live_ingestion_jobs
+from app.services.live_data.ingestion import (
+    _WORKER_MANAGER,
+    start_live_ingestion_job,
+    stop_live_ingestion_jobs,
+)
 from app.services.live_data.upstream_pipeline import initialize_live_upstream_warmup
 from app.services.ml.registry import compute_file_sha256
 from app.services.monitoring.telemetry import get_memory_telemetry
@@ -55,13 +59,17 @@ NSE_HOLIDAYS: set[date] = {
     date(2026, 11, 10),
     date(2026, 11, 24),
     date(2026, 12, 25),
-    # 2027 fixed national/market holidays
-    date(2027, 1, 26),
-    date(2027, 3, 26),
-    date(2027, 4, 14),
-    date(2027, 5, 1),
-    date(2027, 10, 2),
-    date(2027, 12, 25),
+    # 2027 NSE weekday holidays per NSE Circular NSE/CMTR/78111 (Ref 173/2026, Dec 22, 2026)
+    date(2027, 1, 26),   # Republic Day
+    date(2027, 3, 10),   # Id-Ul-Fitr (Ramadan Eid)
+    date(2027, 3, 22),   # Holi
+    date(2027, 3, 26),   # Good Friday
+    date(2027, 4, 14),   # Dr. Baba Saheb Ambedkar Jayanti
+    date(2027, 4, 15),   # Shri Ram Navami
+    date(2027, 4, 19),   # Shri Mahavir Jayanti
+    date(2027, 5, 17),   # Bakri Id
+    date(2027, 6, 16),   # Muharram
+    date(2027, 10, 29),  # Diwali Laxmi Pujan (special Muhurat Trading timings announced separately)
 }
 
 EXPECTED_FROZEN_CHECKSUMS: dict[str, str] = {
@@ -74,6 +82,8 @@ _SEEN_IDEMPOTENCY_KEYS: deque[str] = deque(maxlen=512)
 _IDEMPOTENCY_RESULTS: dict[str, dict[str, Any]] = {}
 _CRON_RATE_TIMESTAMPS: deque[float] = deque(maxlen=64)
 _SCHED_LOCK = threading.Lock()
+_EXEC_LOCK = threading.Lock()
+STALE_WORKER_HEARTBEAT_SEC = 180.0
 
 
 def is_nse_trading_day(d: date) -> tuple[bool, str | None]:
@@ -215,11 +225,40 @@ def verify_scheduler_request(
         else:
             eff_key = f"cron:{ist_date}:{action}"
 
-    if not dry_run:
+    if not dry_run and action not in ("cleanup_session", "start_session"):
         cached = _lookup_durable_idempotency(db, eff_key)
         if cached is not None:
             return True, "DUPLICATE_IDEMPOTENCY_KEY", cached, eff_key
     return True, None, None, eff_key
+
+
+def reconcile_stale_running_jobs(
+    db: Session,
+    *,
+    now_utc: datetime | None = None,
+    stale_after_sec: float = STALE_WORKER_HEARTBEAT_SEC,
+) -> int:
+    """
+    Reconcile orphaned DB RUNNING jobs left behind by an unexpected process crash/restart
+    when no local worker thread is alive and the heartbeat is stale.
+    """
+    if _WORKER_MANAGER.is_running():
+        return 0
+    cur = now_utc or datetime.now(timezone.utc)
+    rows = list(db.execute(select(LiveIngestionJob).where(LiveIngestionJob.status == "RUNNING")).scalars().all())
+    reconciled = 0
+    for r in rows:
+        hb = r.last_heartbeat_at or r.started_at
+        if hb.tzinfo is None:
+            hb = hb.replace(tzinfo=timezone.utc)
+        if (cur - hb).total_seconds() >= stale_after_sec:
+            r.status = "FAILED"
+            r.error_details = "STALE_WORKER_RECONCILED_ON_RESTART"
+            r.completed_at = cur
+            reconciled += 1
+    if reconciled:
+        db.commit()
+    return reconciled
 
 
 def verify_frozen_artifact_checksums() -> dict[str, Any]:
@@ -342,16 +381,18 @@ def run_scheduled_action(
         if dry_run:
             res = {"status": "DRY_RUN_OK", "action": action, "dry_run": True, "live_trading_enabled": s.LIVE_TRADING_ENABLED}
         else:
+            reconciled = reconcile_stale_running_jobs(db, now_utc=cur)
             start_res = start_live_ingestion_job(db, settings=s)
             res = {
                 "status": "STARTED" if start_res.get("started") else "START_REJECTED",
                 "action": action,
                 "dry_run": False,
+                "reconciled_stale_jobs": reconciled,
                 "result": start_res,
                 "live_trading_enabled": s.LIVE_TRADING_ENABLED,
             }
-            should_persist_idempotency = bool(start_res.get("started"))
-    elif action in ("end_session", "cleanup_session"):
+            should_persist_idempotency = False
+    elif action == "end_session":
         if dry_run:
             res = {"status": "DRY_RUN_OK", "action": action, "dry_run": True, "live_trading_enabled": s.LIVE_TRADING_ENABLED}
         else:
@@ -359,6 +400,14 @@ def run_scheduled_action(
             notifier.notify_event("CLEAN_SHUTDOWN", {"stopped_jobs": stop_res.get("stopped_jobs_count")}, dedup_key="CLEAN_SHUTDOWN")
             res = {"status": "STOPPED", "action": action, "dry_run": False, "stop": stop_res}
             should_persist_idempotency = bool(stop_res.get("stopped"))
+    elif action == "cleanup_session":
+        if dry_run:
+            res = {"status": "DRY_RUN_OK", "action": action, "dry_run": True, "live_trading_enabled": s.LIVE_TRADING_ENABLED}
+        else:
+            stop_res = stop_live_ingestion_jobs(db)
+            notifier.notify_event("CLEAN_SHUTDOWN", {"stopped_jobs": stop_res.get("stopped_jobs_count")}, dedup_key="CLEAN_SHUTDOWN")
+            res = {"status": "STOPPED", "action": action, "dry_run": False, "stop": stop_res}
+            should_persist_idempotency = False
     elif action == "session_summary":
         shadow_cnt = db.execute(select(func.count(MLResearchDecisionLog.id)).where(MLResearchDecisionLog.mode == "LIVE_SHADOW")).scalar() or 0
         if dry_run:
