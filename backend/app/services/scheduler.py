@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import hmac
+import json
 import threading
+import time as pytime
 from collections import deque
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -12,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
-from app.models.live_data import LiveIngestionJob
+from app.models.live_data import LiveFeedHealth, LiveIngestionJob
 from app.models.ml import MLResearchDecisionLog
 from app.services.broker.fyers.authentication import get_auth_status
 from app.services.cloud_db import check_db_capacity_guard
@@ -35,8 +37,9 @@ SchedulerAction = Literal[
     "cleanup_session",
 ]
 
-# Known NSE fixed holidays (2026) — weekends are also rejected automatically.
-NSE_HOLIDAYS_2026: set[date] = {
+# Known NSE holidays (2026 + fixed 2027 national holidays; update 2027 lunar holidays when NSE publishes circular)
+NSE_HOLIDAYS: set[date] = {
+    # 2026
     date(2026, 1, 26),
     date(2026, 3, 3),
     date(2026, 3, 26),
@@ -52,6 +55,13 @@ NSE_HOLIDAYS_2026: set[date] = {
     date(2026, 11, 10),
     date(2026, 11, 24),
     date(2026, 12, 25),
+    # 2027 fixed national/market holidays
+    date(2027, 1, 26),
+    date(2027, 3, 26),
+    date(2027, 4, 14),
+    date(2027, 5, 1),
+    date(2027, 10, 2),
+    date(2027, 12, 25),
 }
 
 EXPECTED_FROZEN_CHECKSUMS: dict[str, str] = {
@@ -69,7 +79,7 @@ _SCHED_LOCK = threading.Lock()
 def is_nse_trading_day(d: date) -> tuple[bool, str | None]:
     if d.weekday() >= 5:
         return False, "WEEKEND"
-    if d in NSE_HOLIDAYS_2026:
+    if d in NSE_HOLIDAYS:
         return False, "NSE_HOLIDAY"
     return True, None
 
@@ -84,24 +94,90 @@ def next_nse_trading_day(from_date: date | None = None) -> date:
     return d
 
 
+def is_within_action_window(action: SchedulerAction, ist_now: datetime) -> tuple[bool, str | None]:
+    """Enforce IST execution windows per action to block unauthorized post-close startups."""
+    t = ist_now.time()
+    if action in ("pre_market_readiness", "auth_check", "pre_market_report"):
+        if not (time(8, 0) <= t < time(15, 30)):
+            return False, "OUTSIDE_PRE_MARKET_OR_MARKET_WINDOW"
+    elif action == "warmup":
+        if not (time(8, 45) <= t < time(15, 30)):
+            return False, "OUTSIDE_WARMUP_WINDOW"
+    elif action == "start_session":
+        if not (time(9, 15) <= t < time(15, 30)):
+            return False, "OUTSIDE_MARKET_SESSION_WINDOW"
+    elif action in ("end_session", "session_summary"):
+        if t < time(15, 25):
+            return False, "BEFORE_SESSION_CLOSE_WINDOW"
+    # cleanup_session is permitted at any time for emergency shutdown
+    return True, None
+
+
+def _lookup_durable_idempotency(db: Session | None, key: str) -> dict[str, Any] | None:
+    with _SCHED_LOCK:
+        if key in _IDEMPOTENCY_RESULTS:
+            return _IDEMPOTENCY_RESULTS[key]
+    if db is None:
+        return None
+    try:
+        rows = db.execute(
+            select(LiveFeedHealth.error_message)
+            .where(LiveFeedHealth.provider == "scheduler", LiveFeedHealth.feed_status == "SCHED_IDEMPOTENCY")
+            .order_by(LiveFeedHealth.id.desc())
+            .limit(200)
+        ).scalars().all()
+        for raw in rows:
+            if not raw:
+                continue
+            try:
+                rec = json.loads(raw)
+                if rec.get("key") == key and isinstance(rec.get("result"), dict):
+                    return rec["result"]
+            except Exception:
+                continue
+    except Exception:
+        return None
+    return None
+
+
+def _record_idempotency(db: Session | None, key: str, result: dict[str, Any]) -> None:
+    with _SCHED_LOCK:
+        if len(_SEEN_IDEMPOTENCY_KEYS) == _SEEN_IDEMPOTENCY_KEYS.maxlen:
+            oldest = _SEEN_IDEMPOTENCY_KEYS.popleft()
+            _IDEMPOTENCY_RESULTS.pop(oldest, None)
+        _SEEN_IDEMPOTENCY_KEYS.append(key)
+        _IDEMPOTENCY_RESULTS[key] = result
+    if db is not None:
+        try:
+            db.add(
+                LiveFeedHealth(
+                    provider="scheduler",
+                    feed_status="SCHED_IDEMPOTENCY",
+                    ws_connected=False,
+                    error_message=json.dumps({"key": key, "result": result}, default=str),
+                    recorded_at=datetime.now(timezone.utc),
+                )
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+
+
 def verify_scheduler_request(
     *,
     secret_header: str | None,
     timestamp_header: str | None,
     idempotency_key: str | None,
     action: str = "",
+    dry_run: bool = False,
+    db: Session | None = None,
     settings: Settings | None = None,
     now_utc: datetime | None = None,
 ) -> tuple[bool, str | None, dict[str, Any] | None, str]:
     """
-    Validate scheduler secret, replay protection, and idempotency key.
-    Supports both:
-    - Signed dynamic mode (X-Scheduler-Timestamp + X-Idempotency-Key)
-    - Static-header cron mode (e.g. cron-job.org with static X-Scheduler-Secret only),
-      which rate-limits triggers and derives a server-side IST-date+action idempotency key.
+    Validate scheduler secret, replay protection, and durable idempotency key.
+    Dry-run requests use an isolated key prefix and never consume real daily keys.
     """
-    import time as pytime
-
     s = settings or get_settings()
     expected_secret = s.SCHEDULER_SECRET or s.RISK_OPERATOR_API_KEY
     if not secret_header or not hmac.compare_digest(secret_header, expected_secret):
@@ -122,9 +198,8 @@ def verify_scheduler_request(
             return False, "TIMESTAMP_OUTSIDE_REPLAY_WINDOW", None, ""
         if not idempotency_key or len(idempotency_key.strip()) < 8:
             return False, "MISSING_OR_SHORT_IDEMPOTENCY_KEY", None, ""
-        eff_key = idempotency_key.strip()
+        eff_key = f"dryrun:{idempotency_key.strip()}" if dry_run else idempotency_key.strip()
     else:
-        # Static-header cron mode (e.g. cron-job.org): enforce rate limit + server-side daily key
         mono_now = pytime.monotonic()
         with _SCHED_LOCK:
             while _CRON_RATE_TIMESTAMPS and (mono_now - _CRON_RATE_TIMESTAMPS[0]) >= 60.0:
@@ -133,21 +208,18 @@ def verify_scheduler_request(
                 return False, "SCHEDULER_RATE_LIMIT_EXCEEDED", None, ""
             _CRON_RATE_TIMESTAMPS.append(mono_now)
         ist_date = cur.astimezone(IST).date().isoformat()
-        eff_key = (idempotency_key.strip() if idempotency_key and len(idempotency_key.strip()) >= 8 else f"cron:{ist_date}:{action}")
+        if dry_run:
+            eff_key = f"dryrun:{ist_date}:{action}"
+        elif idempotency_key and len(idempotency_key.strip()) >= 8:
+            eff_key = idempotency_key.strip()
+        else:
+            eff_key = f"cron:{ist_date}:{action}"
 
-    with _SCHED_LOCK:
-        if eff_key in _IDEMPOTENCY_RESULTS:
-            return True, "DUPLICATE_IDEMPOTENCY_KEY", _IDEMPOTENCY_RESULTS[eff_key], eff_key
+    if not dry_run:
+        cached = _lookup_durable_idempotency(db, eff_key)
+        if cached is not None:
+            return True, "DUPLICATE_IDEMPOTENCY_KEY", cached, eff_key
     return True, None, None, eff_key
-
-
-def _record_idempotency(key: str, result: dict[str, Any]) -> None:
-    with _SCHED_LOCK:
-        if len(_SEEN_IDEMPOTENCY_KEYS) == _SEEN_IDEMPOTENCY_KEYS.maxlen:
-            oldest = _SEEN_IDEMPOTENCY_KEYS.popleft()
-            _IDEMPOTENCY_RESULTS.pop(oldest, None)
-        _SEEN_IDEMPOTENCY_KEYS.append(key)
-        _IDEMPOTENCY_RESULTS[key] = result
 
 
 def verify_frozen_artifact_checksums() -> dict[str, Any]:
@@ -194,16 +266,31 @@ def run_scheduled_action(
             "dry_run": dry_run,
             "execution_authorized": False,
         }
-        _record_idempotency(idempotency_key, res)
+        if not dry_run:
+            _record_idempotency(db, idempotency_key, res)
         return res
 
+    win_ok, win_reason = is_within_action_window(action, ist_now)
+    if not win_ok:
+        return {
+            "status": "OUTSIDE_EXECUTION_WINDOW",
+            "reason": win_reason,
+            "action": action,
+            "ist_time": ist_now.strftime("%H:%M:%S"),
+            "dry_run": dry_run,
+            "execution_authorized": False,
+            "live_trading_enabled": s.LIVE_TRADING_ENABLED,
+        }
+
+    should_persist_idempotency = False
     if action == "pre_market_readiness":
         mem = get_memory_telemetry()
         cap = check_db_capacity_guard(db, s)
         chk = verify_frozen_artifact_checksums()
         running = db.execute(select(func.count(LiveIngestionJob.id)).where(LiveIngestionJob.status == "RUNNING")).scalar() or 0
+        ready = bool(cap["allow_writes"] and chk["all_matched"])
         res = {
-            "status": "READY" if (cap["allow_writes"] and chk["all_matched"]) else "DEGRADED",
+            "status": "READY" if ready else "DEGRADED",
             "action": action,
             "dry_run": dry_run,
             "trading_day": trading_ok,
@@ -213,47 +300,76 @@ def run_scheduled_action(
             "running_workers": running,
             "live_trading_enabled": s.LIVE_TRADING_ENABLED,
         }
+        should_persist_idempotency = ready
     elif action == "auth_check":
         auth = get_auth_status(db, s)
-        if auth.get("authenticated"):
-            notifier.notify_event("FYERS_AUTH_SUCCESS", {"expires_at": auth.get("expires_at")}, dedup_key="FYERS_AUTH_SUCCESS")
-        else:
-            notifier.notify_event("FYERS_AUTH_REQUIRED", {"reason": "Token missing or expired"}, dedup_key="FYERS_AUTH_REQUIRED")
-        res = {"status": "AUTHENTICATED" if auth.get("authenticated") else "AUTH_REQUIRED", "action": action, "dry_run": dry_run, "auth": auth}
+        authed = bool(auth.get("authenticated"))
+        if not dry_run:
+            if authed:
+                notifier.notify_event("FYERS_AUTH_SUCCESS", {"expires_at": auth.get("expires_at")}, dedup_key="FYERS_AUTH_SUCCESS")
+            else:
+                notifier.notify_event("FYERS_AUTH_REQUIRED", {"reason": "Token missing or expired"}, dedup_key="FYERS_AUTH_REQUIRED")
+        res = {
+            "status": "AUTHENTICATED" if authed else "AUTH_REQUIRED",
+            "action": action,
+            "dry_run": dry_run,
+            "auth": auth,
+            "live_trading_enabled": s.LIVE_TRADING_ENABLED,
+        }
+        should_persist_idempotency = authed
     elif action == "warmup":
         if dry_run:
-            res = {"status": "DRY_RUN_OK", "action": action, "dry_run": True}
+            res = {"status": "DRY_RUN_OK", "action": action, "dry_run": True, "live_trading_enabled": s.LIVE_TRADING_ENABLED}
         else:
             w = initialize_live_upstream_warmup(db, as_of_timestamp=cur)
             notifier.notify_event("WARMUP_COMPLETED", {"processed": w.get("processed")}, dedup_key="WARMUP_COMPLETED")
             res = {"status": "COMPLETED", "action": action, "dry_run": False, "warmup": w}
+            should_persist_idempotency = True
     elif action == "pre_market_report":
-        auth = get_auth_status(db, s)
-        mem = get_memory_telemetry()
-        notifier.notify_event(
-            "PRE_MARKET_READINESS",
-            {"authenticated": auth.get("authenticated"), "rss_mb": mem.get("rss_mb"), "dry_run": dry_run},
-            dedup_key="PRE_MARKET_REPORT",
-        )
-        res = {"status": "REPORT_QUEUED", "action": action, "dry_run": dry_run}
+        if dry_run:
+            res = {"status": "DRY_RUN_OK", "action": action, "dry_run": True, "live_trading_enabled": s.LIVE_TRADING_ENABLED}
+        else:
+            auth = get_auth_status(db, s)
+            mem = get_memory_telemetry()
+            notifier.notify_event(
+                "PRE_MARKET_READINESS",
+                {"authenticated": auth.get("authenticated"), "rss_mb": mem.get("rss_mb"), "dry_run": False},
+                dedup_key="PRE_MARKET_REPORT",
+            )
+            res = {"status": "REPORT_QUEUED", "action": action, "dry_run": False}
+            should_persist_idempotency = True
     elif action == "start_session":
         if dry_run:
             res = {"status": "DRY_RUN_OK", "action": action, "dry_run": True, "live_trading_enabled": s.LIVE_TRADING_ENABLED}
         else:
-            res = {"status": "DELEGATED", "action": action, "dry_run": False, "result": start_live_ingestion_job(db, settings=s)}
+            start_res = start_live_ingestion_job(db, settings=s)
+            res = {
+                "status": "STARTED" if start_res.get("started") else "START_REJECTED",
+                "action": action,
+                "dry_run": False,
+                "result": start_res,
+                "live_trading_enabled": s.LIVE_TRADING_ENABLED,
+            }
+            should_persist_idempotency = bool(start_res.get("started"))
     elif action in ("end_session", "cleanup_session"):
         if dry_run:
-            res = {"status": "DRY_RUN_OK", "action": action, "dry_run": True}
+            res = {"status": "DRY_RUN_OK", "action": action, "dry_run": True, "live_trading_enabled": s.LIVE_TRADING_ENABLED}
         else:
             stop_res = stop_live_ingestion_jobs(db)
             notifier.notify_event("CLEAN_SHUTDOWN", {"stopped_jobs": stop_res.get("stopped_jobs_count")}, dedup_key="CLEAN_SHUTDOWN")
             res = {"status": "STOPPED", "action": action, "dry_run": False, "stop": stop_res}
+            should_persist_idempotency = bool(stop_res.get("stopped"))
     elif action == "session_summary":
         shadow_cnt = db.execute(select(func.count(MLResearchDecisionLog.id)).where(MLResearchDecisionLog.mode == "LIVE_SHADOW")).scalar() or 0
-        notifier.notify_event("END_OF_SESSION_SUMMARY", {"live_shadow_total": shadow_cnt, "dry_run": dry_run}, dedup_key="END_OF_SESSION_SUMMARY")
-        res = {"status": "SUMMARY_QUEUED", "action": action, "dry_run": dry_run, "live_shadow_total": shadow_cnt}
+        if dry_run:
+            res = {"status": "DRY_RUN_OK", "action": action, "dry_run": True, "live_shadow_total": shadow_cnt}
+        else:
+            notifier.notify_event("END_OF_SESSION_SUMMARY", {"live_shadow_total": shadow_cnt, "dry_run": False}, dedup_key="END_OF_SESSION_SUMMARY")
+            res = {"status": "SUMMARY_QUEUED", "action": action, "dry_run": False, "live_shadow_total": shadow_cnt}
+            should_persist_idempotency = True
     else:
         res = {"status": "UNSUPPORTED_ACTION", "action": action}
 
-    _record_idempotency(idempotency_key, res)
+    if not dry_run and should_persist_idempotency:
+        _record_idempotency(db, idempotency_key, res)
     return res

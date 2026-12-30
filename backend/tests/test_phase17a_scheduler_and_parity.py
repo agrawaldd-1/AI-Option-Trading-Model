@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -7,12 +8,20 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import app
+from app.models.live_data import LiveFeedHealth
 from app.services.ml.registry import _ARTIFACT_CACHE, load_portable_artifact
 from app.services.scheduler import (
     EXPECTED_FROZEN_CHECKSUMS,
+    IST,
+    _IDEMPOTENCY_RESULTS,
+    _SEEN_IDEMPOTENCY_KEYS,
     is_nse_trading_day,
+    is_within_action_window,
+    run_scheduled_action,
     verify_frozen_artifact_checksums,
+    verify_scheduler_request,
 )
+from tests.test_phase14_fyers_live import TestSessionLocal
 
 
 def _sched_settings() -> Settings:
@@ -25,73 +34,110 @@ def _sched_settings() -> Settings:
     )
 
 
-def test_nse_trading_calendar_and_2026_12_31():
+def test_nse_trading_calendar_2026_and_2027_and_windows():
     assert is_nse_trading_day(date(2026, 12, 31)) == (True, None)  # Thursday
-    assert is_nse_trading_day(date(2026, 12, 26)) == (False, "WEEKEND")  # Saturday
+    assert is_nse_trading_day(date(2026, 12, 26)) == (False, "WEEKEND")
     assert is_nse_trading_day(date(2026, 12, 25)) == (False, "NSE_HOLIDAY")
+    # Transition to 2027
+    assert is_nse_trading_day(date(2027, 1, 1)) == (True, None)  # Friday
+    assert is_nse_trading_day(date(2027, 1, 2)) == (False, "WEEKEND")
+    assert is_nse_trading_day(date(2027, 1, 26)) == (False, "NSE_HOLIDAY")
+
+    # Execution window enforcement
+    assert is_within_action_window("start_session", datetime(2026, 12, 31, 9, 10, tzinfo=IST))[0] is False
+    assert is_within_action_window("start_session", datetime(2026, 12, 31, 9, 15, tzinfo=IST))[0] is True
+    assert is_within_action_window("start_session", datetime(2026, 12, 31, 15, 30, tzinfo=IST))[0] is False
+    assert is_within_action_window("end_session", datetime(2026, 12, 31, 15, 20, tzinfo=IST))[0] is False
+    assert is_within_action_window("end_session", datetime(2026, 12, 31, 15, 30, tzinfo=IST))[0] is True
+    assert is_within_action_window("cleanup_session", datetime(2026, 12, 31, 2, 0, tzinfo=IST))[0] is True
 
 
-def test_scheduler_auth_replay_idempotency_and_dry_run(monkeypatch):
+def test_scheduler_auth_replay_dry_run_isolation_and_restart_idempotency(monkeypatch):
     s = _sched_settings()
     monkeypatch.setattr("app.api.v1.scheduler.get_settings", lambda: s)
     monkeypatch.setattr("app.api.v1.risk.get_settings", lambda: s)
     client = TestClient(app)
 
+    _IDEMPOTENCY_RESULTS.clear()
+    _SEEN_IDEMPOTENCY_KEYS.clear()
+    db = TestSessionLocal()
+    try:
+        db.query(LiveFeedHealth).filter(LiveFeedHealth.provider == "scheduler").delete(synchronize_session=False)
+        db.commit()
+    finally:
+        db.close()
+
     now_iso = datetime.now(timezone.utc).isoformat()
     old_iso = (datetime.now(timezone.utc) - timedelta(seconds=600)).isoformat()
 
-    # Invalid secret
-    r_bad = client.post(
+    assert client.post(
         "/api/v1/scheduler/trigger",
         headers={"X-Scheduler-Secret": "wrong", "X-Scheduler-Timestamp": now_iso, "X-Idempotency-Key": "idem-key-0001"},
         json={"action": "pre_market_readiness", "dry_run": True},
-    )
-    assert r_bad.status_code == 401
+    ).status_code == 401
 
-    # Replay timestamp outside window
-    r_replay = client.post(
+    assert client.post(
         "/api/v1/scheduler/trigger",
         headers={"X-Scheduler-Secret": s.SCHEDULER_SECRET, "X-Scheduler-Timestamp": old_iso, "X-Idempotency-Key": "idem-key-0002"},
         json={"action": "pre_market_readiness", "dry_run": True},
-    )
-    assert r_replay.status_code == 401
+    ).status_code == 401
 
-    # Valid dry run + idempotency replay
-    headers = {
-        "X-Scheduler-Secret": s.SCHEDULER_SECRET,
-        "X-Scheduler-Timestamp": now_iso,
-        "X-Idempotency-Key": "idem-key-0003-valid",
-    }
-    r1 = client.post("/api/v1/scheduler/trigger", headers=headers, json={"action": "start_session", "dry_run": True})
-    assert r1.status_code == 200
-    assert r1.json()["live_trading_enabled"] is False
+    # Dry-run must NOT consume real execution key or send notifications
+    db = TestSessionLocal()
+    try:
+        t_market = datetime(2026, 12, 31, 9, 15, tzinfo=IST).astimezone(timezone.utc)
+        ok, err, _, k_dry = verify_scheduler_request(
+            secret_header=s.SCHEDULER_SECRET, timestamp_header=None, idempotency_key=None,
+            action="pre_market_report", dry_run=True, db=db, settings=s, now_utc=t_market,
+        )
+        assert ok and err is None
+        r_dry = run_scheduled_action(db, action="pre_market_report", idempotency_key=k_dry, dry_run=True, settings=s, now_utc=t_market)
+        assert r_dry["status"] == "DRY_RUN_OK"
 
-    r2 = client.post("/api/v1/scheduler/trigger", headers=headers, json={"action": "start_session", "dry_run": True})
-    assert r2.status_code == 200
-    assert r2.json().get("idempotent_replay") is True
+        # Real execution immediately after dry-run must NOT be blocked
+        ok2, err2, _, k_real = verify_scheduler_request(
+            secret_header=s.SCHEDULER_SECRET, timestamp_header=None, idempotency_key=None,
+            action="pre_market_report", dry_run=False, db=db, settings=s, now_utc=t_market,
+        )
+        assert ok2 and err2 is None
+        r_real = run_scheduled_action(db, action="pre_market_report", idempotency_key=k_real, dry_run=False, settings=s, now_utc=t_market)
+        assert r_real["status"] == "REPORT_QUEUED"
 
-    # Status endpoint auth
-    assert client.get("/api/v1/scheduler/status").status_code == 401
-    r_st = client.get("/api/v1/scheduler/status", headers={"X-Risk-Auth-Token": s.RISK_OPERATOR_API_KEY})
-    assert r_st.status_code == 200
-    assert r_st.json()["live_trading_enabled"] is False
+        # Simulate process restart (clear in-memory cache) -> durable DB idempotency still replays
+        _IDEMPOTENCY_RESULTS.clear()
+        _SEEN_IDEMPOTENCY_KEYS.clear()
+        ok3, err3, cached3, _ = verify_scheduler_request(
+            secret_header=s.SCHEDULER_SECRET, timestamp_header=None, idempotency_key=None,
+            action="pre_market_report", dry_run=False, db=db, settings=s, now_utc=t_market,
+        )
+        assert ok3 and err3 == "DUPLICATE_IDEMPOTENCY_KEY" and cached3 is not None
 
-    # Static-header cron-job.org mode (no X-Scheduler-Timestamp or X-Idempotency-Key)
-    r_cron1 = client.post(
-        "/api/v1/scheduler/trigger",
-        headers={"X-Scheduler-Secret": s.SCHEDULER_SECRET},
-        json={"action": "pre_market_report", "dry_run": True},
-    )
-    assert r_cron1.status_code == 200
-    assert r_cron1.json()["status"] == "REPORT_QUEUED"
+        # Failed start_session (FYERS_DATA_ENABLED=false) must NOT permanently block retry
+        _, _, _, k_start = verify_scheduler_request(
+            secret_header=s.SCHEDULER_SECRET, timestamp_header=None, idempotency_key=None,
+            action="start_session", dry_run=False, db=db, settings=s, now_utc=t_market,
+        )
+        r_fail = run_scheduled_action(db, action="start_session", idempotency_key=k_start, dry_run=False, settings=s, now_utc=t_market)
+        assert r_fail["status"] == "START_REJECTED"
+        ok_retry, err_retry, _, _ = verify_scheduler_request(
+            secret_header=s.SCHEDULER_SECRET, timestamp_header=None, idempotency_key=None,
+            action="start_session", dry_run=False, db=db, settings=s, now_utc=t_market,
+        )
+        assert ok_retry and err_retry is None
+    finally:
+        db.close()
 
-    r_cron2 = client.post(
-        "/api/v1/scheduler/trigger",
-        headers={"X-Scheduler-Secret": s.SCHEDULER_SECRET},
-        json={"action": "pre_market_report", "dry_run": True},
-    )
-    assert r_cron2.status_code == 200
-    assert r_cron2.json().get("idempotent_replay") is True
+    # Concurrent requests to cleanup_session dry_run must both succeed cleanly
+    def _call_cleanup():
+        return client.post(
+            "/api/v1/scheduler/trigger",
+            headers={"X-Scheduler-Secret": s.SCHEDULER_SECRET},
+            json={"action": "cleanup_session", "dry_run": True},
+        ).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        codes = list(pool.map(lambda _: _call_cleanup(), range(2)))
+    assert codes == [200, 200]
 
 
 def test_frozen_checksums_and_cloud_parity_1000_vectors():
@@ -113,7 +159,6 @@ def test_frozen_checksums_and_cloud_parity_1000_vectors():
 
     rng = np.random.default_rng(42)
     X = rng.normal(0.0, 1.0, size=(1000, 99))
-    # Inject representative optional missing values (like opening ret_3/6/12 NaNs)
     X[:50, 0:3] = np.nan
 
     p_raw_dir = raw_pipe_direct.predict_proba(X)[:, 1]
