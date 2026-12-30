@@ -5,7 +5,6 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-import pyarrow.parquet as pq
 from sqlalchemy.orm import Session
 
 from app.market_data.repositories.candles import CandleRepository
@@ -88,6 +87,8 @@ def profile_nse_options_csv(csv_path: Path) -> dict[str, Any]:
 
 def validate_parquet_dataset(parquet_path: Path) -> dict[str, Any]:
     """Inspect Parquet schema, row count, and timestamp coverage without modifying source."""
+    import pyarrow.parquet as pq
+
     if not parquet_path.exists():
         raise FileNotFoundError(f"Parquet file not found: {parquet_path}")
 
@@ -135,6 +136,8 @@ def import_parquet_candles_to_db(
     max_rows: int | None = None,
 ) -> IngestionJob:
     """Import historical index/VIX/stock Parquet candles into PostgreSQL idempotently."""
+    import pyarrow.parquet as pq
+
     if not parquet_path.exists():
         raise FileNotFoundError(f"Parquet file not found: {parquet_path}")
 
@@ -366,6 +369,8 @@ def reconcile_non_regular_sessions(
         inst = inst_repo.get_by_symbol("local_parquet", symbol)
         if inst is None:
             continue
+
+        import pyarrow.parquet as pq
 
         table = pq.read_table(p)
         cols = {c.lower(): c for c in table.column_names}

@@ -28,6 +28,7 @@ from app.services.live_data.gap_recovery import record_detected_gap, recover_gap
 from app.services.live_data.option_recorder import record_live_option_quote
 from app.services.live_data.tick_processor import LiveTickProcessor
 from app.services.live_data.shadow_inference import run_shadow_ml_inference
+from app.services.notifications.telegram import get_telegram_notifier
 from app.services.live_data.upstream_pipeline import (
     initialize_live_upstream_warmup,
     run_upstream_analysis_for_completed_candle,
@@ -170,6 +171,11 @@ class LiveIngestionWorkerManager:
                     if ws_client.reconnect_count >= max_reconnects:
                         raise RuntimeError("MAX_RECONNECTS_EXCEEDED")
                     gap_start = ws_client.last_heartbeat_at or now_utc
+                    get_telegram_notifier().notify_event(
+                        "WS_DISCONNECT",
+                        {"job_uid": job_uid, "reconnect_count": ws_client.reconnect_count, "stale": stale},
+                        dedup_key=f"WS_DISCONNECT:{job_uid}",
+                    )
                     for sym in symbols:
                         agg.mark_interval_disconnected(sym, gap_start, now_utc)
                         record_detected_gap(db, instrument_symbol=sym, timeframe="5m", gap_start=gap_start, gap_end=now_utc)
@@ -196,6 +202,11 @@ class LiveIngestionWorkerManager:
                         raise TimeoutError("FYERS_SDK_RECONNECT_ACK_TIMEOUT")
                     ws_sess.status = "RECONNECTED"
                     db.commit()
+                    get_telegram_notifier().notify_event(
+                        "WS_RECONNECT",
+                        {"job_uid": job_uid, "reconnect_count": ws_client.reconnect_count},
+                        dedup_key=f"WS_RECONNECT:{job_uid}",
+                    )
                     try:
                         recover_gaps_from_provider(db, provider=get_fyers_client(db=db, settings=s))
                     except Exception:
@@ -226,6 +237,11 @@ class LiveIngestionWorkerManager:
                 )
             )
             db.commit()
+            get_telegram_notifier().notify_event(
+                "WORKER_CRASH",
+                {"job_uid": job_uid, "error": str(exc)[:300]},
+                dedup_key=f"WORKER_CRASH:{job_uid}",
+            )
         finally:
             try:
                 if ws_client._ws._sdk_socket is not None:
@@ -391,13 +407,36 @@ def process_queued_ticks(
                                 db.rollback()
             if persisted_5m and sym == "NSE:NIFTY50-INDEX" and get_settings().LIVE_PIPELINE_INFERENCE_ENABLED:
                 try:
-                    run_shadow_ml_inference(
+                    inf_res = run_shadow_ml_inference(
                         db,
                         as_of_timestamp=datetime.now(timezone.utc),
                         candle_timestamp=completed_5m["timestamp"],
                         live_upstream_mode=True,
                         persist_audit=True,
                     )
+                    decision = inf_res.get("decision")
+                    if decision in ("BUY_CE", "BUY_PE"):
+                        get_telegram_notifier().notify_event(
+                            "SHADOW_SIGNAL",
+                            {
+                                "spot_price": completed_5m.get("close"),
+                                "strategy": inf_res.get("strategy_name", "N/A"),
+                                "direction": decision.replace("_", " "),
+                                "raw_score": inf_res.get("raw_movement_score"),
+                                "valid_features": inf_res.get("valid_feature_count", 99),
+                                "data_quality": "VALID",
+                            },
+                            dedup_key=f"SHADOW_SIGNAL:{completed_5m['timestamp'].isoformat()}",
+                        )
+                    elif decision == "REJECTED":
+                        get_telegram_notifier().notify_event(
+                            "CRITICAL_FEATURE_FAILURE",
+                            {
+                                "candle_ts": completed_5m["timestamp"].isoformat(),
+                                "reasons": ",".join(inf_res.get("rejection_reasons") or []),
+                            },
+                            dedup_key="CRITICAL_FEATURE_FAILURE",
+                        )
                 except Exception:
                     pass
 
@@ -518,6 +557,11 @@ def start_live_ingestion_job(
                 "status": "PREVIOUS_WORKER_THREAD_STILL_ALIVE",
                 "reason": "Previous worker thread is still active.",
             }
+    get_telegram_notifier().notify_event(
+        "MARKET_SESSION_STARTED",
+        {"job_uid": job_uid, "symbols_count": len(syms)},
+        dedup_key=f"MARKET_SESSION_STARTED:{job_uid}",
+    )
     return {"started": True, "job_uid": job_uid, "status": "RUNNING", "symbols": syms}
 
 

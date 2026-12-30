@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.logging import get_logger, setup_logging
+from app.services.notifications.telegram import get_telegram_notifier
 
 settings = get_settings()
 setup_logging(settings.LOG_LEVEL)
@@ -24,7 +25,13 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         settings.APP_ENV,
         settings.LIVE_TRADING_ENABLED,
     )
+    get_telegram_notifier().notify_event(
+        "SYSTEM_STARTUP",
+        {"env": settings.APP_ENV, "version": settings.APP_VERSION, "live_trading": settings.LIVE_TRADING_ENABLED},
+        dedup_key="SYSTEM_STARTUP",
+    )
     yield
+    get_telegram_notifier().notify_event("CLEAN_SHUTDOWN", {"env": settings.APP_ENV}, dedup_key="CLEAN_SHUTDOWN")
     logger.info("Shutting down %s", settings.APP_NAME)
 
 
