@@ -62,6 +62,8 @@ def trigger_scheduler_action(
         timestamp_header=x_scheduler_timestamp,
         idempotency_key=x_idempotency_key,
         action=body.action,
+        dry_run=body.dry_run,
+        db=db,
         settings=s,
     )
     if not ok:
