@@ -39,10 +39,20 @@ class SensitiveDataRedactionFilter(logging.Filter):
         return True
 
 
+class RedactingFormatter(logging.Formatter):
+    """Ensure both formatted log lines and exception tracebacks are redacted."""
+
+    def formatException(self, ei) -> str:
+        return redact_sensitive_text(super().formatException(ei))
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact_sensitive_text(super().format(record))
+
+
 def setup_logging(log_level: str = "INFO") -> None:
     """Configure standard Python logging with consistent formatting and secret redaction."""
     level = getattr(logging, log_level.upper(), logging.INFO)
-    formatter = logging.Formatter(
+    formatter = RedactingFormatter(
         fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
