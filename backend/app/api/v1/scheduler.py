@@ -57,10 +57,11 @@ def trigger_scheduler_action(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     s = get_settings()
-    ok, err, cached = verify_scheduler_request(
+    ok, err, cached, eff_key = verify_scheduler_request(
         secret_header=x_scheduler_secret,
         timestamp_header=x_scheduler_timestamp,
         idempotency_key=x_idempotency_key,
+        action=body.action,
         settings=s,
     )
     if not ok:
@@ -70,7 +71,7 @@ def trigger_scheduler_action(
     return run_scheduled_action(
         db,
         action=body.action,
-        idempotency_key=x_idempotency_key or "",
+        idempotency_key=eff_key,
         dry_run=body.dry_run,
         settings=s,
     )

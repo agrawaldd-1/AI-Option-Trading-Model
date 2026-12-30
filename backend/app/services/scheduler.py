@@ -62,6 +62,7 @@ EXPECTED_FROZEN_CHECKSUMS: dict[str, str] = {
 
 _SEEN_IDEMPOTENCY_KEYS: deque[str] = deque(maxlen=512)
 _IDEMPOTENCY_RESULTS: dict[str, dict[str, Any]] = {}
+_CRON_RATE_TIMESTAMPS: deque[float] = deque(maxlen=64)
 _SCHED_LOCK = threading.Lock()
 
 
@@ -88,38 +89,56 @@ def verify_scheduler_request(
     secret_header: str | None,
     timestamp_header: str | None,
     idempotency_key: str | None,
+    action: str = "",
     settings: Settings | None = None,
     now_utc: datetime | None = None,
-) -> tuple[bool, str | None, dict[str, Any] | None]:
-    """Validate scheduler secret, replay window, and idempotency key."""
+) -> tuple[bool, str | None, dict[str, Any] | None, str]:
+    """
+    Validate scheduler secret, replay protection, and idempotency key.
+    Supports both:
+    - Signed dynamic mode (X-Scheduler-Timestamp + X-Idempotency-Key)
+    - Static-header cron mode (e.g. cron-job.org with static X-Scheduler-Secret only),
+      which rate-limits triggers and derives a server-side IST-date+action idempotency key.
+    """
+    import time as pytime
+
     s = settings or get_settings()
     expected_secret = s.SCHEDULER_SECRET or s.RISK_OPERATOR_API_KEY
     if not secret_header or not hmac.compare_digest(secret_header, expected_secret):
-        return False, "INVALID_SCHEDULER_SECRET", None
-
-    if not timestamp_header:
-        return False, "MISSING_TIMESTAMP", None
-    try:
-        if timestamp_header.isdigit():
-            req_ts = datetime.fromtimestamp(int(timestamp_header), tz=timezone.utc)
-        else:
-            req_ts = datetime.fromisoformat(timestamp_header.replace("Z", "+00:00"))
-            if req_ts.tzinfo is None:
-                req_ts = req_ts.replace(tzinfo=timezone.utc)
-    except Exception:
-        return False, "INVALID_TIMESTAMP", None
+        return False, "INVALID_SCHEDULER_SECRET", None, ""
 
     cur = now_utc or datetime.now(timezone.utc)
-    if abs((cur - req_ts).total_seconds()) > s.SCHEDULER_REPLAY_WINDOW_SEC:
-        return False, "TIMESTAMP_OUTSIDE_REPLAY_WINDOW", None
-
-    if not idempotency_key or len(idempotency_key.strip()) < 8:
-        return False, "MISSING_OR_SHORT_IDEMPOTENCY_KEY", None
+    if timestamp_header:
+        try:
+            if timestamp_header.isdigit():
+                req_ts = datetime.fromtimestamp(int(timestamp_header), tz=timezone.utc)
+            else:
+                req_ts = datetime.fromisoformat(timestamp_header.replace("Z", "+00:00"))
+                if req_ts.tzinfo is None:
+                    req_ts = req_ts.replace(tzinfo=timezone.utc)
+        except Exception:
+            return False, "INVALID_TIMESTAMP", None, ""
+        if abs((cur - req_ts).total_seconds()) > s.SCHEDULER_REPLAY_WINDOW_SEC:
+            return False, "TIMESTAMP_OUTSIDE_REPLAY_WINDOW", None, ""
+        if not idempotency_key or len(idempotency_key.strip()) < 8:
+            return False, "MISSING_OR_SHORT_IDEMPOTENCY_KEY", None, ""
+        eff_key = idempotency_key.strip()
+    else:
+        # Static-header cron mode (e.g. cron-job.org): enforce rate limit + server-side daily key
+        mono_now = pytime.monotonic()
+        with _SCHED_LOCK:
+            while _CRON_RATE_TIMESTAMPS and (mono_now - _CRON_RATE_TIMESTAMPS[0]) >= 60.0:
+                _CRON_RATE_TIMESTAMPS.popleft()
+            if len(_CRON_RATE_TIMESTAMPS) >= 20:
+                return False, "SCHEDULER_RATE_LIMIT_EXCEEDED", None, ""
+            _CRON_RATE_TIMESTAMPS.append(mono_now)
+        ist_date = cur.astimezone(IST).date().isoformat()
+        eff_key = (idempotency_key.strip() if idempotency_key and len(idempotency_key.strip()) >= 8 else f"cron:{ist_date}:{action}")
 
     with _SCHED_LOCK:
-        if idempotency_key in _IDEMPOTENCY_RESULTS:
-            return True, "DUPLICATE_IDEMPOTENCY_KEY", _IDEMPOTENCY_RESULTS[idempotency_key]
-    return True, None, None
+        if eff_key in _IDEMPOTENCY_RESULTS:
+            return True, "DUPLICATE_IDEMPOTENCY_KEY", _IDEMPOTENCY_RESULTS[eff_key], eff_key
+    return True, None, None, eff_key
 
 
 def _record_idempotency(key: str, result: dict[str, Any]) -> None:

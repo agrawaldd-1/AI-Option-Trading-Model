@@ -150,3 +150,12 @@ def test_telegram_api_endpoints_auth_and_webhook_secret(monkeypatch):
     )
     assert r_unauth_chat.status_code == 200
     assert r_unauth_chat.json()["authorized"] is False
+
+    # Mandatory webhook secret fails closed when unconfigured
+    s_no_sec = _test_settings(TELEGRAM_WEBHOOK_SECRET="")
+    monkeypatch.setattr("app.api.v1.notifications.get_settings", lambda: s_no_sec)
+    r_missing_sec = client.post(
+        "/api/v1/notifications/telegram/webhook",
+        json={"message": {"chat": {"id": int(s.TELEGRAM_CHAT_ID)}, "text": "/status"}},
+    )
+    assert r_missing_sec.status_code == 503

@@ -76,6 +76,23 @@ def test_scheduler_auth_replay_idempotency_and_dry_run(monkeypatch):
     assert r_st.status_code == 200
     assert r_st.json()["live_trading_enabled"] is False
 
+    # Static-header cron-job.org mode (no X-Scheduler-Timestamp or X-Idempotency-Key)
+    r_cron1 = client.post(
+        "/api/v1/scheduler/trigger",
+        headers={"X-Scheduler-Secret": s.SCHEDULER_SECRET},
+        json={"action": "pre_market_report", "dry_run": True},
+    )
+    assert r_cron1.status_code == 200
+    assert r_cron1.json()["status"] == "REPORT_QUEUED"
+
+    r_cron2 = client.post(
+        "/api/v1/scheduler/trigger",
+        headers={"X-Scheduler-Secret": s.SCHEDULER_SECRET},
+        json={"action": "pre_market_report", "dry_run": True},
+    )
+    assert r_cron2.status_code == 200
+    assert r_cron2.json().get("idempotent_replay") is True
+
 
 def test_frozen_checksums_and_cloud_parity_1000_vectors():
     chk = verify_frozen_artifact_checksums()

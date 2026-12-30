@@ -15,8 +15,8 @@ from app.services.notifications.telegram import get_telegram_notifier
 
 CLOUD_WARMUP_LIMITS: dict[str, int] = {
     "5m": 800,
-    "15m": 250,
-    "1h": 250,
+    "15m": 1000,
+    "1h": 300,
     "1d": 250,
 }
 
