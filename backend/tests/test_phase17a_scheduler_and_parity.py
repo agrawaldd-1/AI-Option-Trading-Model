@@ -38,10 +38,12 @@ def test_nse_trading_calendar_2026_and_2027_and_windows():
     assert is_nse_trading_day(date(2026, 12, 31)) == (True, None)  # Thursday
     assert is_nse_trading_day(date(2026, 12, 26)) == (False, "WEEKEND")
     assert is_nse_trading_day(date(2026, 12, 25)) == (False, "NSE_HOLIDAY")
-    # Transition to 2027
+    # Transition to 2027 (NSE Circular NSE/CMTR/78111)
     assert is_nse_trading_day(date(2027, 1, 1)) == (True, None)  # Friday
     assert is_nse_trading_day(date(2027, 1, 2)) == (False, "WEEKEND")
     assert is_nse_trading_day(date(2027, 1, 26)) == (False, "NSE_HOLIDAY")
+    assert is_nse_trading_day(date(2027, 3, 10)) == (False, "NSE_HOLIDAY")
+    assert is_nse_trading_day(date(2027, 10, 29)) == (False, "NSE_HOLIDAY")
 
     # Execution window enforcement
     assert is_within_action_window("start_session", datetime(2026, 12, 31, 9, 10, tzinfo=IST))[0] is False
@@ -138,6 +140,89 @@ def test_scheduler_auth_replay_dry_run_isolation_and_restart_idempotency(monkeyp
     with ThreadPoolExecutor(max_workers=2) as pool:
         codes = list(pool.map(lambda _: _call_cleanup(), range(2)))
     assert codes == [200, 200]
+
+
+def test_start_session_restart_recovery_stale_reconciliation_and_emergency_cleanup(monkeypatch):
+    from app.models.live_data import LiveIngestionJob
+
+    s = Settings(
+        APP_ENV="test",
+        SECRET_KEY="a" * 32,
+        RISK_OPERATOR_API_KEY="b" * 24,
+        SCHEDULER_SECRET="sched-secret-key-at-least-24-chars",
+        FYERS_DATA_ENABLED=True,
+    )
+    monkeypatch.setattr("app.api.v1.scheduler.get_settings", lambda: s)
+    monkeypatch.setattr("app.services.scheduler.get_auth_status", lambda db, st: {"authenticated": True})
+    monkeypatch.setattr(
+        "app.services.scheduler.start_live_ingestion_job",
+        lambda db, settings=None: {"started": True, "job_uid": "live_recovered_1", "status": "RUNNING"},
+    )
+    db = TestSessionLocal()
+    try:
+        db.query(LiveIngestionJob).delete(synchronize_session=False)
+        db.query(LiveFeedHealth).filter(LiveFeedHealth.provider == "scheduler").delete(synchronize_session=False)
+        db.commit()
+
+        t_market = datetime(2026, 12, 31, 9, 20, tzinfo=IST).astimezone(timezone.utc)
+        # 1) Seed stale RUNNING job left by an unexpected process crash (>180s stale heartbeat)
+        stale_job = LiveIngestionJob(
+            job_uid="live_stale_crash",
+            job_type="LIVE_MARKET_STREAM",
+            status="RUNNING",
+            symbols_count=2,
+            started_at=t_market - timedelta(minutes=10),
+            last_heartbeat_at=t_market - timedelta(minutes=5),
+        )
+        db.add(stale_job)
+        db.commit()
+
+        res = run_scheduled_action(db, action="start_session", idempotency_key="cron:2026-12-31:start_session", dry_run=False, settings=s, now_utc=t_market)
+        assert res["status"] == "STARTED"
+        assert res["reconciled_stale_jobs"] == 1
+        db.refresh(stale_job)
+        assert stale_job.status == "FAILED"
+        assert stale_job.error_details == "STALE_WORKER_RECONCILED_ON_RESTART"
+
+        # 2) Emergency cleanup_session must ALWAYS execute even after a prior cleanup
+        c1 = run_scheduled_action(db, action="cleanup_session", idempotency_key="cron:2026-12-31:cleanup_session", dry_run=False, settings=s, now_utc=t_market)
+        c2 = run_scheduled_action(db, action="cleanup_session", idempotency_key="cron:2026-12-31:cleanup_session", dry_run=False, settings=s, now_utc=t_market)
+        assert c1["status"] == "STOPPED"
+        assert c2["status"] == "STOPPED"
+        assert "idempotent_replay" not in c2
+    finally:
+        db.close()
+
+
+def test_concurrent_scheduler_execution_atomicity(monkeypatch):
+    s = _sched_settings()
+    monkeypatch.setattr("app.api.v1.scheduler.get_settings", lambda: s)
+    monkeypatch.setattr("app.api.v1.risk.get_settings", lambda: s)
+    monkeypatch.setattr("app.services.scheduler.is_within_action_window", lambda action, ist_now: (True, None))
+    _IDEMPOTENCY_RESULTS.clear()
+    _SEEN_IDEMPOTENCY_KEYS.clear()
+    db = TestSessionLocal()
+    try:
+        db.query(LiveFeedHealth).filter(LiveFeedHealth.provider == "scheduler").delete(synchronize_session=False)
+        db.commit()
+    finally:
+        db.close()
+
+    client = TestClient(app)
+
+    def _fire():
+        return client.post(
+            "/api/v1/scheduler/trigger",
+            headers={"X-Scheduler-Secret": s.SCHEDULER_SECRET},
+            json={"action": "pre_market_report", "dry_run": False},
+        ).json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: _fire(), range(2)))
+    replays = [r for r in results if r.get("idempotent_replay") is True]
+    fresh = [r for r in results if not r.get("idempotent_replay")]
+    assert len(fresh) == 1
+    assert len(replays) == 1
 
 
 def test_frozen_checksums_and_cloud_parity_1000_vectors():

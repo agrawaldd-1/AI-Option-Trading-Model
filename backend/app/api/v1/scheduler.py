@@ -11,6 +11,7 @@ from app.db.session import get_db
 from app.models.live_data import LiveIngestionJob
 from app.services.scheduler import (
     SchedulerAction,
+    _EXEC_LOCK,
     is_nse_trading_day,
     next_nse_trading_day,
     run_scheduled_action,
@@ -57,23 +58,24 @@ def trigger_scheduler_action(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     s = get_settings()
-    ok, err, cached, eff_key = verify_scheduler_request(
-        secret_header=x_scheduler_secret,
-        timestamp_header=x_scheduler_timestamp,
-        idempotency_key=x_idempotency_key,
-        action=body.action,
-        dry_run=body.dry_run,
-        db=db,
-        settings=s,
-    )
-    if not ok:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=err)
-    if err == "DUPLICATE_IDEMPOTENCY_KEY" and cached is not None:
-        return {"idempotent_replay": True, **cached}
-    return run_scheduled_action(
-        db,
-        action=body.action,
-        idempotency_key=eff_key,
-        dry_run=body.dry_run,
-        settings=s,
-    )
+    with _EXEC_LOCK:
+        ok, err, cached, eff_key = verify_scheduler_request(
+            secret_header=x_scheduler_secret,
+            timestamp_header=x_scheduler_timestamp,
+            idempotency_key=x_idempotency_key,
+            action=body.action,
+            dry_run=body.dry_run,
+            db=db,
+            settings=s,
+        )
+        if not ok:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=err)
+        if err == "DUPLICATE_IDEMPOTENCY_KEY" and cached is not None:
+            return {"idempotent_replay": True, **cached}
+        return run_scheduled_action(
+            db,
+            action=body.action,
+            idempotency_key=eff_key,
+            dry_run=body.dry_run,
+            settings=s,
+        )
