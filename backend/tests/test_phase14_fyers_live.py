@@ -1391,3 +1391,50 @@ def test_holdout_readiness_matches_live_canonical_feature_timestamps():
         assert r2["labels_inspected"] is False
     finally:
         db.close()
+
+
+def test_session_5m_bars_for_htf_enables_mid_hour_1h_aggregation():
+    from app.services.live_data.candle_aggregator import aggregate_higher_timeframes_from_5m
+    from app.services.live_data.ingestion import _session_5m_bars_for_htf
+
+    TestSessionLocal = _setup_test_db()
+    db = TestSessionLocal()
+    try:
+        nifty = _seed_instrument(db, "NSE:NIFTY50-INDEX", "INDEX")
+        vix = _seed_instrument(db, "NSE:INDIAVIX", "INDEX")
+        sess_start_utc = datetime(2026, 12, 30, 3, 45, tzinfo=timezone.utc)  # 09:15 IST
+        for inst in (nifty, vix):
+            for k in range(12):
+                ts = sess_start_utc + timedelta(minutes=5 * k)
+                db.execute(
+                    pg_insert(MarketCandle)
+                    .values(
+                        instrument_id=inst.id,
+                        timeframe="5m",
+                        timestamp=ts,
+                        available_at=ts + timedelta(minutes=5),
+                        open=24500.0 + k,
+                        high=24510.0 + k,
+                        low=24495.0 + k,
+                        close=24505.0 + k,
+                        volume=1000 if inst.id == nifty.id else 0,
+                        quality_status="VALID",
+                        provider="fyers",
+                        source_version="FYERS_HIST_SYNC_V3",
+                    )
+                    .on_conflict_do_nothing(constraint="uq_market_candles_inst_tf_ts_prov")
+                )
+        db.commit()
+
+        last_ts = sess_start_utc + timedelta(minutes=55)  # 10:10 IST (completes 09:15-10:15 1h bar)
+        nifty_bars = _session_5m_bars_for_htf(db, symbol="NSE:NIFTY50-INDEX", as_of_5m_ts=last_ts)
+        assert len(nifty_bars) == 12
+        htf = aggregate_higher_timeframes_from_5m(nifty_bars)
+        assert [b["timeframe"] for b in htf].count("1h") == 1
+        assert [b["timeframe"] for b in htf].count("15m") >= 1
+
+        # Verify VIX symbol alias resolution (NSE:INDIAVIX-INDEX -> NSE:INDIAVIX)
+        vix_bars = _session_5m_bars_for_htf(db, symbol="NSE:INDIAVIX-INDEX", as_of_5m_ts=last_ts)
+        assert len(vix_bars) == 12
+    finally:
+        db.close()

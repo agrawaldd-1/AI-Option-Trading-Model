@@ -20,6 +20,7 @@ from app.services.broker.fyers.token_manager import get_active_token_session
 from app.services.broker.fyers.websocket_client import ReadOnlyFyersWSClient
 from app.services.live_data.candle_aggregator import (
     LiveCandleAggregator,
+    _resolve_instrument,
     aggregate_higher_timeframes_from_5m,
     persist_completed_candle,
 )
@@ -241,6 +242,60 @@ class LiveIngestionWorkerManager:
 _WORKER_MANAGER = LiveIngestionWorkerManager()
 
 
+def _session_5m_bars_for_htf(
+    db: Session,
+    *,
+    symbol: str,
+    as_of_5m_ts: datetime,
+) -> list[dict[str, Any]]:
+    """Load current NSE session's completed VALID 5m bars from DB for causal 15m/1h/1d aggregation."""
+    inst = _resolve_instrument(db, symbol)
+    if inst is None:
+        return []
+    ts_utc = as_of_5m_ts.astimezone(timezone.utc) if as_of_5m_ts.tzinfo else as_of_5m_ts.replace(tzinfo=timezone.utc)
+    sess_date = ts_utc.astimezone(IST).date()
+    sess_start_utc = datetime.combine(sess_date, time(9, 15), tzinfo=IST).astimezone(timezone.utc)
+    rows = db.execute(
+        select(
+            MarketCandle.timestamp,
+            MarketCandle.available_at,
+            MarketCandle.open,
+            MarketCandle.high,
+            MarketCandle.low,
+            MarketCandle.close,
+            MarketCandle.volume,
+            MarketCandle.open_interest,
+        )
+        .where(
+            MarketCandle.instrument_id == inst.id,
+            MarketCandle.timeframe == "5m",
+            MarketCandle.quality_status == "VALID",
+            MarketCandle.timestamp >= sess_start_utc,
+            MarketCandle.timestamp <= ts_utc,
+        )
+        .order_by(MarketCandle.timestamp.asc())
+        .limit(80)
+    ).all()
+    return [
+        {
+            "symbol": symbol,
+            "timeframe": "5m",
+            "timestamp": r[0],
+            "available_at": r[1] or (r[0] + timedelta(minutes=5)),
+            "open": float(r[2]),
+            "high": float(r[3]),
+            "low": float(r[4]),
+            "close": float(r[5]),
+            "volume": int(r[6] or 0),
+            "volume_available": bool(r[6] and int(r[6]) > 0),
+            "open_interest": r[7],
+            "completed": True,
+            "quality_status": "VALID",
+        }
+        for r in rows
+    ]
+
+
 def process_queued_ticks(
     db: Session,
     *,
@@ -315,10 +370,11 @@ def process_queued_ticks(
                         )
                     except Exception:
                         db.rollback()
+            htf_source_bars = _session_5m_bars_for_htf(
+                db, symbol=sym, as_of_5m_ts=completed_5m["timestamp"]
+            ) or [b for b in agg.completed if b["symbol"] == sym]
             for tf in ("15m", "1h", "1d"):
-                htf_bars = aggregate_higher_timeframes_from_5m(
-                    [b for b in agg.completed if b["symbol"] == sym], tf
-                )
+                htf_bars = aggregate_higher_timeframes_from_5m(htf_source_bars, tf)
                 for hb in htf_bars:
                     if persist_completed_candle(db, hb):
                         candles += 1
