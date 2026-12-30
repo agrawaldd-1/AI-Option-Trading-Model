@@ -53,7 +53,18 @@ class Settings(BaseSettings):
     MARKET_DATA_REQUEST_TIMEOUT: int = Field(default=30, ge=1, le=120)
     MARKET_DATA_MAX_RETRIES: int = Field(default=3, ge=0, le=10)
 
-    @field_validator("CORS_ORIGINS", mode="before")
+    # Telegram Monitoring Settings (Phase 16A)
+    TELEGRAM_BOT_TOKEN: str = ""
+    TELEGRAM_CHAT_ID: str = ""
+    TELEGRAM_ALERTS_ENABLED: bool = False
+    TELEGRAM_ALLOWED_CHAT_IDS: list[str] = Field(default_factory=list)
+    TELEGRAM_WEBHOOK_SECRET: str = ""
+    TELEGRAM_REQUEST_TIMEOUT: int = Field(default=10, ge=1, le=30)
+    TELEGRAM_MAX_RETRIES: int = Field(default=3, ge=0, le=5)
+    TELEGRAM_RATE_LIMIT_PER_MIN: int = Field(default=20, ge=1, le=60)
+    TELEGRAM_DEDUP_WINDOW_SEC: int = Field(default=300, ge=0, le=3600)
+
+    @field_validator("CORS_ORIGINS", "TELEGRAM_ALLOWED_CHAT_IDS", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: str | list[str]) -> list[str]:
         if isinstance(value, str):
