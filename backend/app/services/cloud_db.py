@@ -81,29 +81,33 @@ def bootstrap_cloud_operational_db(
                     .limit(max_rows)
                 ).scalars().all()
             )
-            for c in reversed(rows):
+            payloads = [
+                {
+                    "instrument_id": tgt_inst.id,
+                    "timeframe": c.timeframe,
+                    "timestamp": c.timestamp,
+                    "available_at": c.available_at,
+                    "open": c.open,
+                    "high": c.high,
+                    "low": c.low,
+                    "close": c.close,
+                    "volume": c.volume,
+                    "open_interest": c.open_interest,
+                    "provider": c.provider,
+                    "source_version": c.source_version,
+                    "quality_status": c.quality_status,
+                }
+                for c in reversed(rows)
+            ]
+            for i in range(0, len(payloads), 500):
+                batch = payloads[i : i + 500]
                 stmt = (
                     pg_insert(MarketCandle)
-                    .values(
-                        instrument_id=tgt_inst.id,
-                        timeframe=c.timeframe,
-                        timestamp=c.timestamp,
-                        available_at=c.available_at,
-                        open=c.open,
-                        high=c.high,
-                        low=c.low,
-                        close=c.close,
-                        volume=c.volume,
-                        open_interest=c.open_interest,
-                        provider=c.provider,
-                        source_version=c.source_version,
-                        quality_status=c.quality_status,
-                    )
+                    .values(batch)
                     .on_conflict_do_nothing(constraint="uq_market_candles_inst_tf_ts_prov")
                     .returning(MarketCandle.id)
                 )
-                if target_db.execute(stmt).scalar_one_or_none() is not None:
-                    copied_candles += 1
+                copied_candles += len(target_db.execute(stmt).scalars().all())
 
     # Copy approved frozen ML model metadata
     models = list(
@@ -117,15 +121,21 @@ def bootstrap_cloud_operational_db(
             target_db.add(
                 ModelVersion(
                     model_uid=m.model_uid,
-                    model_name=m.model_name,
                     model_family=m.model_family,
                     model_version=m.model_version,
-                    horizon=m.horizon,
+                    experiment_id=None,
+                    dataset_uid=m.dataset_uid,
+                    dataset_hash=m.dataset_hash,
                     feature_schema_version=m.feature_schema_version,
+                    label_schema_version=m.label_schema_version,
+                    horizon_name=m.horizon_name,
+                    hyperparameters_json=m.hyperparameters_json,
+                    library_versions_json=m.library_versions_json,
                     artifact_path=m.artifact_path,
                     artifact_checksum=m.artifact_checksum,
+                    calibration_status=m.calibration_status,
+                    evaluation_status=m.evaluation_status,
                     approval_status=m.approval_status,
-                    metadata_json=m.metadata_json,
                 )
             )
             copied_models += 1
