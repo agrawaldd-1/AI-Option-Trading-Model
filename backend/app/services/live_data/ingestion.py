@@ -128,6 +128,11 @@ class LiveIngestionWorkerManager:
             except Exception:
                 db.rollback()
 
+            if s.PAPER_TRADING_ENABLED:
+                from app.services.paper_trading.lifecycle_and_reconciliation import _PAPER_MONITOR_WORKER
+
+                _PAPER_MONITOR_WORKER.start(SessionLocal, settings=s)
+
             last_overflow_seen = 0
             while not self._stop_event.is_set():
                 # 1. Token expiry/revocation check
@@ -243,6 +248,12 @@ class LiveIngestionWorkerManager:
                 dedup_key=f"WORKER_CRASH:{job_uid}",
             )
         finally:
+            try:
+                from app.services.paper_trading.lifecycle_and_reconciliation import _PAPER_MONITOR_WORKER
+
+                _PAPER_MONITOR_WORKER.stop(timeout_sec=2.0)
+            except Exception:
+                pass
             try:
                 if ws_client._ws._sdk_socket is not None:
                     ws_client._ws._sdk_socket.close_connection()

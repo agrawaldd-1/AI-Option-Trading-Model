@@ -14,12 +14,15 @@ from app.services.paper_trading.execution import (
 from app.services.paper_trading.lifecycle_and_reconciliation import (
     ALLOWED_SESSION_TRANSITIONS,
     PAPER_SESSION_STATES,
+    PaperDeadlineMonitorWorker,
+    _PAPER_MONITOR_WORKER,
     authorize_paper_session,
     generate_paper_daily_summary,
     reconcile_daily_ledger,
     recover_paper_account_state,
     resolve_reconciliation_report,
     revoke_paper_session,
+    run_paper_deadline_tick,
     transition_paper_session,
 )
 from app.services.paper_trading.portfolio import (
@@ -59,7 +62,9 @@ __all__ = [
     "PAPER_SESSION_STATES",
     "PaperAccountingError",
     "PaperAuthorizationError",
+    "PaperDeadlineMonitorWorker",
     "RiskLimitBreachedError",
+    "_PAPER_MONITOR_WORKER",
     "assert_account_invariants",
     "authorize_paper_session",
     "check_paper_authorization",
@@ -84,6 +89,7 @@ __all__ = [
     "resolve_reconciliation_report",
     "revoke_paper_session",
     "run_mandatory_square_off",
+    "run_paper_deadline_tick",
     "transition_paper_order",
     "transition_paper_session",
 ]

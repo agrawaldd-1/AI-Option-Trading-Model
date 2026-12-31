@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import hmac
 import uuid
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+import threading
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
@@ -130,6 +132,13 @@ def authorize_paper_session(
             updated_at=now,
         )
         db.add(sess)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            sess = db.execute(
+                select(PaperSession).where(PaperSession.account_uid == account_uid, PaperSession.session_date_ist == sess_date)
+            ).scalar_one()
     else:
         sess.status = "AUTHORIZED"
         sess.authorized_by = operator_id.strip()
@@ -140,7 +149,7 @@ def authorize_paper_session(
         sess.revoked_by = None
         sess.revoked_reason = None
         sess.updated_at = now
-    db.commit()
+        db.commit()
     db.refresh(sess)
     return sess
 
@@ -215,10 +224,12 @@ def recover_paper_account_state(
     *,
     account_uid: str = "PAPER_DEFAULT",
     as_of_timestamp: datetime | None = None,
+    stale_reservation_ttl_seconds: float = 120.0,
 ) -> dict[str, Any]:
     """
     Crash & restart recovery:
-      1. Release stale RESERVED orders that have no committed PaperFill (crash before fill).
+      1. Release stale RESERVED orders that have no committed PaperFill AND have exceeded
+         stale_reservation_ttl_seconds (preserving active in-flight reservations).
       2. Preserve all committed fills, open positions, and pending exits.
       3. Never silently overwrite unexplained ledger mismatches.
     """
@@ -233,17 +244,24 @@ def recover_paper_account_state(
         ).scalars().all()
     )
     released_orders: list[str] = []
+    preserved_active: list[str] = []
     for ord_row in stale_reserved:
         has_fill = db.execute(select(PaperFill.id).where(PaperFill.order_id == ord_row.id).limit(1)).scalar_one_or_none()
-        if has_fill is None:
-            amt = _d(ord_row.reserved_amount_inr)
-            if _d(acc.reserved_capital) >= amt:
-                acc.reserved_capital = _d(acc.reserved_capital) - amt
-                acc.available_cash = _d(acc.available_cash) + amt
-            ord_row.status = "CANCELLED"
-            ord_row.rejection_reason = "CRASH_RECOVERY_STALE_RESERVATION_RELEASED"
-            ord_row.updated_at = now
-            released_orders.append(ord_row.order_uid)
+        if has_fill is not None:
+            continue
+        created = ord_row.created_at if ord_row.created_at.tzinfo else ord_row.created_at.replace(tzinfo=timezone.utc)
+        age_sec = (now - created).total_seconds()
+        if stale_reservation_ttl_seconds > 0 and age_sec < stale_reservation_ttl_seconds:
+            preserved_active.append(ord_row.order_uid)
+            continue
+        amt = _d(ord_row.reserved_amount_inr)
+        if _d(acc.reserved_capital) >= amt:
+            acc.reserved_capital = _d(acc.reserved_capital) - amt
+            acc.available_cash = _d(acc.available_cash) + amt
+        ord_row.status = "CANCELLED"
+        ord_row.rejection_reason = "CRASH_RECOVERY_STALE_RESERVATION_RELEASED"
+        ord_row.updated_at = now
+        released_orders.append(ord_row.order_uid)
 
     if released_orders:
         acc.updated_at = now
@@ -263,10 +281,156 @@ def recover_paper_account_state(
         "recovered": True,
         "account_uid": account_uid,
         "released_stale_reservations": released_orders,
+        "preserved_active_reservations": preserved_active,
         "active_positions_count": len(open_positions),
         "pending_exits_count": sum(1 for p in open_positions if p.status == "PENDING_EXIT"),
         "unresolved_exits_count": sum(1 for p in open_positions if p.status == "UNRESOLVED_EXIT"),
     }
+
+
+def run_paper_deadline_tick(
+    db: Session,
+    *,
+    account_uid: str = "PAPER_DEFAULT",
+    as_of_timestamp: datetime | None = None,
+    feed_connected: bool = True,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """
+    Independent, bounded, restart-safe time-based deadline controller.
+    Operates even when no new market quote or 5m candle arrives:
+      - >= 14:45 IST: blocks new entries (ENTRY_CLOSED)
+      - >= 15:15 IST: triggers mandatory square-off attempt (SQUARE_OFF)
+      - >= 15:30 IST: finalizes unresolved exposure (UNRESOLVED_EXPOSURE) and daily summary
+      - Also runs monitor_open_positions for holding-time, stale-quote, kill-switch, and disconnect checks.
+    """
+    from app.services.paper_trading.position_monitor import (
+        monitor_open_positions,
+        run_mandatory_square_off,
+    )
+    from app.services.risk.configuration import load_risk_config
+
+    s = settings or get_settings()
+    ok, err = check_paper_authorization(s)
+    if not ok:
+        return {"ran": False, "reason": err}
+
+    now = as_of_timestamp or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    ist_now = now.astimezone(IST)
+    sess_date = ist_now.date()
+    cfg, _ = load_risk_config()
+
+    t_cutoff = datetime.strptime(cfg.session_and_expiry.entry_cutoff_ist, "%H:%M").time()
+    t_sqoff = datetime.strptime(cfg.session_and_expiry.mandatory_square_off_ist, "%H:%M").time()
+    t_close = time(15, 30)
+
+    sess = db.execute(
+        select(PaperSession).where(PaperSession.account_uid == account_uid, PaperSession.session_date_ist == sess_date)
+    ).scalar_one_or_none()
+    if sess is not None and sess.expires_at is not None:
+        exp_utc = sess.expires_at if sess.expires_at.tzinfo else sess.expires_at.replace(tzinfo=timezone.utc)
+        if now >= exp_utc and sess.status in ("AUTHORIZED", "PRE_MARKET_READY", "OBSERVATION", "ACTIVE"):
+            sess.status = "ENTRY_CLOSED"
+            sess.updated_at = now
+            db.commit()
+
+    if ist_now.time() >= t_cutoff and sess is not None and sess.status in ("AUTHORIZED", "PRE_MARKET_READY", "OBSERVATION", "ACTIVE"):
+        sess.status = "ENTRY_CLOSED"
+        sess.updated_at = now
+        db.commit()
+
+    mon_res = monitor_open_positions(
+        db,
+        account_uid=account_uid,
+        as_of_timestamp=now,
+        feed_connected=feed_connected,
+        risk_cfg=cfg,
+        settings=s,
+    )
+
+    sqoff_res = None
+    if ist_now.time() >= t_sqoff:
+        if sess is not None and sess.status in ("AUTHORIZED", "PRE_MARKET_READY", "OBSERVATION", "ACTIVE", "ENTRY_CLOSED", "DEGRADED"):
+            sess.status = "SQUARE_OFF"
+            sess.updated_at = now
+            db.commit()
+        sqoff_res = run_mandatory_square_off(
+            db,
+            account_uid=account_uid,
+            as_of_timestamp=now,
+            feed_connected=feed_connected,
+            risk_cfg=cfg,
+            settings=s,
+        )
+
+    summary_res = None
+    if ist_now.time() >= t_close:
+        summary_res = generate_paper_daily_summary(
+            db,
+            account_uid=account_uid,
+            session_date_ist=sess_date,
+            as_of_timestamp=now,
+        )
+        if sess is not None and sess.status not in ("COMPLETED", "FAILED", "UNRESOLVED_EXPOSURE"):
+            sess.status = "UNRESOLVED_EXPOSURE" if summary_res["unresolved_positions_count"] > 0 else "COMPLETED"
+            sess.updated_at = now
+            db.commit()
+
+    return {
+        "ran": True,
+        "ist_time": ist_now.isoformat(),
+        "entry_closed": ist_now.time() >= t_cutoff,
+        "square_off_attempted": sqoff_res is not None,
+        "square_off_result": sqoff_res,
+        "monitoring_result": mon_res,
+        "summary_generated": summary_res is not None,
+    }
+
+
+class PaperDeadlineMonitorWorker:
+    """Singleton bounded timer worker for independent paper position & deadline monitoring."""
+
+    def __init__(self, poll_interval_seconds: float = 5.0) -> None:
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.poll_interval_seconds = max(1.0, float(poll_interval_seconds))
+
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self, session_factory: Any, *, account_uid: str = "PAPER_DEFAULT", settings: Settings | None = None) -> bool:
+        with self._lock:
+            if self.is_running():
+                return False
+            self._stop_event.clear()
+
+            def _loop() -> None:
+                while not self._stop_event.is_set():
+                    db = session_factory()
+                    try:
+                        run_paper_deadline_tick(db, account_uid=account_uid, settings=settings)
+                    except Exception:
+                        db.rollback()
+                    finally:
+                        db.close()
+                    self._stop_event.wait(self.poll_interval_seconds)
+
+            self._thread = threading.Thread(target=_loop, name="paper-deadline-monitor", daemon=True)
+            self._thread.start()
+            return True
+
+    def stop(self, timeout_sec: float = 5.0) -> None:
+        with self._lock:
+            self._stop_event.set()
+            if self._thread is not None and self._thread.is_alive():
+                self._thread.join(timeout=timeout_sec)
+            self._thread = None
+
+
+_PAPER_MONITOR_WORKER = PaperDeadlineMonitorWorker()
 
 
 def reconcile_daily_ledger(
