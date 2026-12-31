@@ -12,8 +12,8 @@ export default function MainLayout({ children }) {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <header className="border-b border-slate-800 bg-slate-900/70 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-4">
-          <div className="flex items-center gap-6">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-6">
+          <div className="flex min-w-0 w-full flex-wrap items-center gap-4">
             <div className="flex items-center gap-3">
               <Activity className="h-6 w-6 text-emerald-400" />
               <div>
@@ -26,7 +26,7 @@ export default function MainLayout({ children }) {
               </div>
             </div>
 
-            <nav className="flex flex-wrap items-center gap-2" aria-label="Primary">
+            <nav className="flex min-w-0 w-full flex-wrap items-center gap-2" aria-label="Primary">
               <NavLink to="/" end className={navLinkClass}>
                 System Status
               </NavLink>
@@ -79,7 +79,7 @@ export default function MainLayout({ children }) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-6 py-8">{children}</main>
+      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">{children}</main>
     </div>
   );
 }

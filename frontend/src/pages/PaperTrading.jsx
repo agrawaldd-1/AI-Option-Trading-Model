@@ -301,7 +301,7 @@ export default function PaperTrading() {
               value={tokenInput}
               onChange={(e) => setTokenInput(e.target.value)}
               placeholder="Enter X-Risk-Auth-Token"
-              className="min-w-[220px] flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+              className="min-w-0 w-full flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 sm:w-auto"
             />
             <button
               type="submit"

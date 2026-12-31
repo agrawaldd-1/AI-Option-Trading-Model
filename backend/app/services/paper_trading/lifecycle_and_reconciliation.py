@@ -8,7 +8,7 @@ import threading
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -25,6 +25,7 @@ from app.models.paper_trading import (
     PaperReconciliationReport,
     PaperSession,
     PaperTrade,
+    PaperWorkerLease,
 )
 from app.models.risk import RiskTradeEvaluation
 from app.services.paper_trading.portfolio import (
@@ -396,14 +397,137 @@ def run_paper_deadline_tick(
     }
 
 
-class PaperDeadlineMonitorWorker:
-    """Singleton bounded timer worker for independent paper position & deadline monitoring."""
+def acquire_paper_worker_lease(
+    db: Session,
+    *,
+    worker_name: str = "paper_deadline_monitor",
+    account_uid: str = "PAPER_DEFAULT",
+    owner_uid: str,
+    ttl_seconds: float = 30.0,
+    as_of_timestamp: datetime | None = None,
+) -> bool:
+    """Acquire or take over an expired durable DB-backed worker lease atomically."""
+    now = as_of_timestamp or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    expires = now + timedelta(seconds=max(5.0, float(ttl_seconds)))
+    try:
+        q = select(PaperWorkerLease).where(
+            PaperWorkerLease.worker_name == worker_name,
+            PaperWorkerLease.account_uid == account_uid,
+        )
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            db.execute(text("SET LOCAL lock_timeout = '5000ms'"))
+            q = q.with_for_update()
+        row = db.execute(q).scalar_one_or_none()
+        if row is None:
+            row = PaperWorkerLease(
+                worker_name=worker_name,
+                account_uid=account_uid,
+                owner_uid=owner_uid,
+                status="ACTIVE",
+                acquired_at=now,
+                heartbeat_at=now,
+                lease_expires_at=expires,
+            )
+            db.add(row)
+            db.commit()
+            return True
 
-    def __init__(self, poll_interval_seconds: float = 5.0) -> None:
+        exp_utc = row.lease_expires_at if row.lease_expires_at.tzinfo else row.lease_expires_at.replace(tzinfo=timezone.utc)
+        if row.status == "ACTIVE" and row.owner_uid != owner_uid and now < exp_utc:
+            db.rollback()
+            return False
+
+        row.owner_uid = owner_uid
+        row.status = "ACTIVE"
+        row.acquired_at = now
+        row.heartbeat_at = now
+        row.lease_expires_at = expires
+        db.commit()
+        return True
+    except IntegrityError:
+        db.rollback()
+        return False
+    except Exception:
+        db.rollback()
+        raise
+
+
+def renew_paper_worker_lease(
+    db: Session,
+    *,
+    worker_name: str = "paper_deadline_monitor",
+    account_uid: str = "PAPER_DEFAULT",
+    owner_uid: str,
+    ttl_seconds: float = 30.0,
+    as_of_timestamp: datetime | None = None,
+) -> bool:
+    """Renew an active durable DB lease owned by owner_uid."""
+    now = as_of_timestamp or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    try:
+        row = db.execute(
+            select(PaperWorkerLease).where(
+                PaperWorkerLease.worker_name == worker_name,
+                PaperWorkerLease.account_uid == account_uid,
+                PaperWorkerLease.owner_uid == owner_uid,
+                PaperWorkerLease.status == "ACTIVE",
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            db.rollback()
+            return False
+        row.heartbeat_at = now
+        row.lease_expires_at = now + timedelta(seconds=max(5.0, float(ttl_seconds)))
+        db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        return False
+
+
+def release_paper_worker_lease(
+    db: Session,
+    *,
+    worker_name: str = "paper_deadline_monitor",
+    account_uid: str = "PAPER_DEFAULT",
+    owner_uid: str,
+) -> bool:
+    """Release an active durable DB lease owned by owner_uid."""
+    try:
+        row = db.execute(
+            select(PaperWorkerLease).where(
+                PaperWorkerLease.worker_name == worker_name,
+                PaperWorkerLease.account_uid == account_uid,
+                PaperWorkerLease.owner_uid == owner_uid,
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            db.rollback()
+            return False
+        row.status = "RELEASED"
+        row.heartbeat_at = datetime.now(timezone.utc)
+        db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        return False
+
+
+class PaperDeadlineMonitorWorker:
+    """Singleton bounded timer worker with durable DB lease coordination."""
+
+    def __init__(self, poll_interval_seconds: float = 5.0, lease_ttl_seconds: float = 30.0) -> None:
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self._session_factory: Any = None
+        self._account_uid: str = "PAPER_DEFAULT"
+        self.owner_uid: str = f"worker_{uuid.uuid4().hex[:12]}"
         self.poll_interval_seconds = max(1.0, float(poll_interval_seconds))
+        self.lease_ttl_seconds = max(10.0, float(lease_ttl_seconds))
 
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
@@ -412,12 +536,34 @@ class PaperDeadlineMonitorWorker:
         with self._lock:
             if self.is_running():
                 return False
+            db_init = session_factory()
+            try:
+                acquired = acquire_paper_worker_lease(
+                    db_init,
+                    account_uid=account_uid,
+                    owner_uid=self.owner_uid,
+                    ttl_seconds=self.lease_ttl_seconds,
+                )
+            finally:
+                db_init.close()
+            if not acquired:
+                return False
+
+            self._session_factory = session_factory
+            self._account_uid = account_uid
             self._stop_event.clear()
 
             def _loop() -> None:
                 while not self._stop_event.is_set():
                     db = session_factory()
                     try:
+                        if not renew_paper_worker_lease(
+                            db,
+                            account_uid=account_uid,
+                            owner_uid=self.owner_uid,
+                            ttl_seconds=self.lease_ttl_seconds,
+                        ):
+                            break
                         run_paper_deadline_tick(db, account_uid=account_uid, settings=settings)
                     except Exception:
                         db.rollback()
@@ -435,6 +581,16 @@ class PaperDeadlineMonitorWorker:
             if self._thread is not None and self._thread.is_alive():
                 self._thread.join(timeout=timeout_sec)
             self._thread = None
+            if self._session_factory is not None:
+                db_rel = self._session_factory()
+                try:
+                    release_paper_worker_lease(
+                        db_rel,
+                        account_uid=self._account_uid,
+                        owner_uid=self.owner_uid,
+                    )
+                finally:
+                    db_rel.close()
 
 
 _PAPER_MONITOR_WORKER = PaperDeadlineMonitorWorker()

@@ -243,3 +243,17 @@ class PaperReconciliationReport(Base):
     resolved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class PaperWorkerLease(Base):
+    __tablename__ = "paper_worker_leases"
+    __table_args__ = (UniqueConstraint("worker_name", "account_uid", name="uq_paper_worker_lease"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    worker_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    account_uid: Mapped[str] = mapped_column(String(64), nullable=False)
+    owner_uid: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="ACTIVE")
+    acquired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    lease_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
