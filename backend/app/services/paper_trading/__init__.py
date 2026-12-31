@@ -1,3 +1,11 @@
+from app.services.paper_trading.execution import (
+    ALLOWED_ORDER_TRANSITIONS,
+    DEFAULT_PAPER_EXECUTION_QUOTE_FRESHNESS_SEC,
+    InvalidOrderTransitionError,
+    compute_entry_charges_inr,
+    execute_paper_entry,
+    transition_paper_order,
+)
 from app.services.paper_trading.portfolio import (
     DuplicateReservationError,
     InsufficientCapitalError,
@@ -14,16 +22,22 @@ from app.services.paper_trading.portfolio import (
 )
 
 __all__ = [
+    "ALLOWED_ORDER_TRANSITIONS",
+    "DEFAULT_PAPER_EXECUTION_QUOTE_FRESHNESS_SEC",
     "DuplicateReservationError",
     "InsufficientCapitalError",
+    "InvalidOrderTransitionError",
     "PaperAccountingError",
     "PaperAuthorizationError",
     "RiskLimitBreachedError",
     "assert_account_invariants",
     "check_paper_authorization",
     "check_risk_account_consistency",
+    "compute_entry_charges_inr",
+    "execute_paper_entry",
     "get_or_create_paper_account",
     "reconstruct_portfolio_state",
     "release_reservation",
     "reserve_capital",
+    "transition_paper_order",
 ]
