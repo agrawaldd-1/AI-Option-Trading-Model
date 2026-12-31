@@ -125,6 +125,7 @@ class TelegramNotifier:
         self._stop_event = threading.Event()
         self._recent_dedup: dict[str, float] = {}
         self._sent_timestamps: deque[float] = deque()
+        self._command_timestamps: dict[str, deque[float]] = {}
         self.sent_count = 0
         self.suppressed_count = 0
         self.failed_count = 0
@@ -140,8 +141,44 @@ class TelegramNotifier:
             allowed.add(s.TELEGRAM_CHAT_ID.strip())
         return allowed
 
+    def allowed_user_ids(self, settings: Settings | None = None) -> set[str]:
+        s = settings or self._cfg()
+        return {str(u).strip() for u in getattr(s, "TELEGRAM_ALLOWED_USER_IDS", []) if str(u).strip()}
+
     def is_authorized_chat(self, chat_id: str | int, settings: Settings | None = None) -> bool:
         return str(chat_id).strip() in self.allowed_chat_ids(settings)
+
+    def is_authorized_sender(
+        self,
+        chat_id: str | int,
+        *,
+        sender_id: str | int | None = None,
+        chat_type: str | None = None,
+        settings: Settings | None = None,
+    ) -> tuple[bool, str | None]:
+        s = settings or self._cfg()
+        if not self.is_authorized_chat(chat_id, s):
+            if chat_type in ("group", "supergroup", "channel"):
+                return False, "Unauthorized group or channel."
+            return False, "Unauthorized chat ID."
+        allowed_users = self.allowed_user_ids(s)
+        if allowed_users:
+            if sender_id is None or str(sender_id).strip() not in allowed_users:
+                return False, "Unauthorized sender identity."
+        return True, None
+
+    def check_command_rate_limit(self, chat_id: str | int, settings: Settings | None = None) -> bool:
+        s = settings or self._cfg()
+        key = str(chat_id).strip()
+        now = time.monotonic()
+        with self._lock:
+            dq = self._command_timestamps.setdefault(key, deque())
+            while dq and (now - dq[0]) >= 60.0:
+                dq.popleft()
+            if len(dq) >= s.TELEGRAM_RATE_LIMIT_PER_MIN:
+                return False
+            dq.append(now)
+            return True
 
     def _ensure_worker(self) -> None:
         with self._lock:
@@ -221,6 +258,27 @@ class TelegramNotifier:
                             self._recent_dedup[dedup_key] = now_ok
                         self.last_error = None
                     return {"sent": True, "status_code": 200}
+                retry_after: float | None = None
+                if resp.status_code == 429:
+                    hdr_ra = resp.headers.get("Retry-After")
+                    if hdr_ra:
+                        try:
+                            retry_after = max(1.0, min(float(hdr_ra), 300.0))
+                        except ValueError:
+                            retry_after = None
+                    if retry_after is None:
+                        try:
+                            ra_body = resp.json().get("parameters", {}).get("retry_after")
+                            if ra_body is not None:
+                                retry_after = max(1.0, min(float(ra_body), 300.0))
+                        except Exception:
+                            retry_after = None
+                    if retry_after is None:
+                        retry_after = 30.0
+                    with self._lock:
+                        self.failed_count += 1
+                        self.last_error = f"HTTP_429 (retry_after={retry_after}s)"
+                    return {"sent": False, "reason": "HTTP_429", "retry_after_seconds": retry_after}
                 err = f"HTTP_{resp.status_code}"
             except Exception as exc:
                 err = redact_secrets(str(exc), s)
@@ -288,17 +346,30 @@ def handle_telegram_command(
     *,
     chat_id: str | int,
     text: str,
+    sender_id: str | int | None = None,
+    chat_type: str | None = None,
+    enforce_rate_limit: bool = False,
     settings: Settings | None = None,
     notifier: TelegramNotifier | None = None,
 ) -> dict[str, Any]:
-    """Handle read-only Telegram commands for authorized chat IDs only."""
+    """Handle read-only Telegram commands for authorized chat IDs and senders only."""
     s = settings or get_settings()
     n = notifier or get_telegram_notifier()
-    if not n.is_authorized_chat(chat_id, s):
-        return {"authorized": False, "reply": "Unauthorized chat ID."}
-
+    auth_ok, auth_err = n.is_authorized_sender(chat_id, sender_id=sender_id, chat_type=chat_type, settings=s)
+    if not auth_ok:
+        return {"authorized": False, "reply": auth_err or "Unauthorized."}
     cmd = (text or "").strip().split()[0].split("@")[0].lower() if (text or "").strip() else ""
-    if cmd == "/status":
+    if enforce_rate_limit and not n.check_command_rate_limit(chat_id, s):
+        return {"authorized": True, "command": cmd, "rate_limited": True, "reply": "Command rate limit exceeded. Please wait before retrying."}
+    alias_map = {
+        "/portfolio": "/paper_account",
+        "/positions": "/paper_positions",
+        "/trades": "/paper_trades",
+        "/reconciliation": "/paper_recon",
+        "/session": "/paper_status",
+    }
+    resolved_cmd = alias_map.get(cmd, cmd)
+    if resolved_cmd == "/status":
         running = db.execute(select(func.count(LiveIngestionJob.id)).where(LiveIngestionJob.status == "RUNNING")).scalar() or 0
         reply = (
             f"NIFTY AI Status (RESEARCH ONLY)\n"
@@ -308,14 +379,14 @@ def handle_telegram_command(
             f"LIVE_PIPELINE_INFERENCE_ENABLED={s.LIVE_PIPELINE_INFERENCE_ENABLED}\n"
             f"Running workers: {running}"
         )
-    elif cmd == "/model":
+    elif resolved_cmd == "/model":
         reply = (
             "Model: full_99_baseline_control_binary_lr_906a5473\n"
             "Policy: 11d5.1.0 | Features: 99 | Horizon: 15m\n"
             f"Frozen threshold: {FROZEN_THRESHOLD}\n"
             "Mode: RESEARCH SHADOW ONLY"
         )
-    elif cmd == "/market":
+    elif resolved_cmd == "/market":
         latest = db.execute(select(MarketCandle).where(MarketCandle.timeframe == "5m").order_by(MarketCandle.timestamp.desc()).limit(1)).scalar_one_or_none()
         auth = get_auth_status(db, s)
         reply = (
@@ -323,7 +394,7 @@ def handle_telegram_command(
             f"Latest 5m candle: {latest.timestamp.isoformat() if latest else 'NONE'} "
             f"(close={latest.close if latest else 'N/A'})"
         )
-    elif cmd == "/signals":
+    elif resolved_cmd == "/signals":
         rows = list(db.execute(select(MLResearchDecisionLog).where(MLResearchDecisionLog.mode == "LIVE_SHADOW").order_by(MLResearchDecisionLog.id.desc()).limit(3)).scalars().all())
         if not rows:
             reply = "No LIVE_SHADOW decisions recorded yet."
@@ -332,24 +403,24 @@ def handle_telegram_command(
             for r in rows:
                 lines.append(f"- {r.decision_timestamp.isoformat()} | {r.decision} | raw={r.raw_movement_score}")
             reply = "\n".join(lines)
-    elif cmd == "/health":
+    elif resolved_cmd == "/health":
         latest_h = db.execute(select(LiveFeedHealth).order_by(LiveFeedHealth.id.desc()).limit(1)).scalar_one_or_none()
         reply = (
             f"Feed status: {latest_h.feed_status if latest_h else 'UNKNOWN'}\n"
             f"WS connected: {latest_h.ws_connected if latest_h else False}\n"
             f"Execution: DISABLED"
         )
-    elif cmd == "/errors":
+    elif resolved_cmd == "/errors":
         gaps = db.execute(select(func.count(DataGapRecord.id))).scalar() or 0
         failed_jobs = db.execute(select(func.count(LiveIngestionJob.id)).where(LiveIngestionJob.status == "FAILED")).scalar() or 0
         reply = f"Data gaps recorded: {gaps}\nFailed jobs: {failed_jobs}\nNotifier errors: {n.failed_count}"
-    elif cmd == "/report":
+    elif resolved_cmd == "/report":
         total_shadow = db.execute(select(func.count(MLResearchDecisionLog.id)).where(MLResearchDecisionLog.mode == "LIVE_SHADOW")).scalar() or 0
         reply = f"LIVE_SHADOW audit rows: {total_shadow}\nPaper/Real Orders: 0 (DISABLED)"
-    elif cmd == "/uptime":
+    elif resolved_cmd == "/uptime":
         uptime_sec = int((datetime.now(timezone.utc) - _PROCESS_START_UTC).total_seconds())
         reply = f"Process uptime: {uptime_sec}s | Started: {_ist_str(_PROCESS_START_UTC)}"
-    elif cmd == "/paper_status":
+    elif resolved_cmd == "/paper_status":
         from app.models.paper_trading import PaperAccount, PaperPosition, PaperSession
 
         today_ist = datetime.now(timezone.utc).astimezone(IST).date()
@@ -357,14 +428,16 @@ def handle_telegram_command(
         sess = db.execute(select(PaperSession).where(PaperSession.account_uid == "PAPER_DEFAULT", PaperSession.session_date_ist == today_ist)).scalar_one_or_none()
         open_cnt = db.execute(select(func.count(PaperPosition.id)).where(PaperPosition.status.in_(("OPEN", "PENDING_EXIT")))).scalar() or 0
         unres_cnt = db.execute(select(func.count(PaperPosition.id)).where(PaperPosition.status == "UNRESOLVED_EXIT")).scalar() or 0
+        exp_str = sess.expires_at.astimezone(IST).strftime("%H:%M:%S IST") if (sess and sess.expires_at) else "N/A"
         reply = (
-            f"Paper Trading Status (PAPER ONLY | Real Execution: DISABLED)\n"
+            f"Paper Trading Status (PAPER TRADE — SIMULATED EXECUTION ONLY)\n"
             f"PAPER_TRADING_ENABLED={s.PAPER_TRADING_ENABLED} | PAPER_SESSION_AUTHORIZED={s.PAPER_SESSION_AUTHORIZED}\n"
-            f"Session ({today_ist}): {sess.status if sess else 'NOT_AUTHORIZED'}\n"
-            f"Open Positions: {open_cnt} | Unresolved: {unres_cnt}\n"
+            f"Session ({today_ist}): {sess.status if sess else 'NOT_AUTHORIZED'} | Expires: {exp_str}\n"
+            f"Windows: Entry {s.PAPER_ENTRY_START_IST}–14:45 IST | Square-off 15:15 IST\n"
+            f"Open Positions: {open_cnt} | Unresolved Exposure: {unres_cnt}\n"
             f"Account: {acc.account_uid if acc else 'NOT_INITIALIZED'}"
         )
-    elif cmd == "/paper_account":
+    elif resolved_cmd == "/paper_account":
         from app.models.paper_trading import PaperAccount
 
         acc = db.execute(select(PaperAccount).where(PaperAccount.account_uid == "PAPER_DEFAULT")).scalar_one_or_none()
@@ -373,35 +446,68 @@ def handle_telegram_command(
         else:
             net_r = acc.realized_pnl - acc.total_charges_inr
             reply = (
-                f"Paper Account: {acc.account_uid} (PAPER ONLY)\n"
-                f"Initial: {acc.initial_capital} | Cash: {acc.available_cash}\n"
-                f"Equity: {acc.total_equity} | Cost Basis: {acc.position_cost_basis}\n"
+                f"Paper Portfolio: {acc.account_uid} (PAPER TRADE — SIMULATED EXECUTION ONLY)\n"
+                f"Initial Capital: {acc.initial_capital} | Available Cash: {acc.available_cash}\n"
+                f"Total Equity: {acc.total_equity} | Cost Basis: {acc.position_cost_basis}\n"
                 f"Gross Realized: {acc.realized_pnl} | Charges: {acc.total_charges_inr} | Net Realized: {net_r}\n"
-                f"Unrealized: {acc.unrealized_pnl} | Drawdown: {acc.current_drawdown_pct}"
+                f"Unrealized P&L: {acc.unrealized_pnl} | Drawdown: {acc.current_drawdown_pct}"
             )
-    elif cmd == "/paper_positions":
+    elif resolved_cmd == "/pnl":
+        from app.models.paper_trading import PaperAccount, PaperTrade
+
+        acc = db.execute(select(PaperAccount).where(PaperAccount.account_uid == "PAPER_DEFAULT")).scalar_one_or_none()
+        if acc is None:
+            reply = "Paper account PAPER_DEFAULT not initialized."
+        else:
+            today_ist = datetime.now(timezone.utc).astimezone(IST).date()
+            today_trades = db.execute(select(func.count(PaperTrade.id)).where(PaperTrade.account_id == acc.id, PaperTrade.session_date_ist == today_ist)).scalar() or 0
+            net_r = acc.realized_pnl - acc.total_charges_inr
+            reply = (
+                f"Paper P&L ({today_ist}) — SIMULATED EXECUTION ONLY\n"
+                f"Daily P&L: {acc.daily_realized_pnl} | Weekly P&L: {acc.weekly_realized_pnl}\n"
+                f"Cumulative Gross: {acc.realized_pnl} | Charges: {acc.total_charges_inr} | Net: {net_r}\n"
+                f"Unrealized: {acc.unrealized_pnl} | Drawdown: {acc.current_drawdown_pct}\n"
+                f"Completed Trades Today: {today_trades}"
+            )
+    elif resolved_cmd == "/risk":
+        from app.models.paper_trading import PaperAccount, PaperPosition
+        from app.models.risk import RiskCapitalAccount, RiskKillSwitchState
+
+        acc = db.execute(select(PaperAccount).where(PaperAccount.account_uid == "PAPER_DEFAULT")).scalar_one_or_none()
+        ks = db.execute(select(RiskKillSwitchState).where(RiskKillSwitchState.account_uid == (acc.risk_account_uid if acc else "PAPER_DEFAULT"))).scalar_one_or_none()
+        risk_acc = db.execute(select(RiskCapitalAccount).where(RiskCapitalAccount.account_uid == (acc.risk_account_uid if acc else "PAPER_DEFAULT"))).scalar_one_or_none()
+        unres = db.execute(select(func.count(PaperPosition.id)).where(PaperPosition.status == "UNRESOLVED_EXIT")).scalar() or 0
+        reply = (
+            f"Paper Risk Status — SIMULATED EXECUTION ONLY\n"
+            f"Kill Switch: {'HALTED (' + str(ks.reason) + ')' if (ks and ks.is_halted) else 'ACTIVE (NOT HALTED)'}\n"
+            f"Daily P&L: {acc.daily_realized_pnl if acc else 'N/A'} | Weekly P&L: {acc.weekly_realized_pnl if acc else 'N/A'}\n"
+            f"Drawdown: {acc.current_drawdown_pct if acc else 'N/A'}\n"
+            f"Consecutive Losses: {risk_acc.consecutive_losses if risk_acc else 0}\n"
+            f"Unresolved Exposure Count: {unres}"
+        )
+    elif resolved_cmd == "/paper_positions":
         from app.models.paper_trading import PaperPosition
 
         rows = list(db.execute(select(PaperPosition).where(PaperPosition.status.in_(("OPEN", "PENDING_EXIT", "UNRESOLVED_EXIT"))).order_by(PaperPosition.id.desc()).limit(5)).scalars().all())
         if not rows:
             reply = "No open/pending/unresolved paper positions."
         else:
-            lines = ["Active Paper Positions (PAPER ONLY):"]
+            lines = ["Active Paper Positions (PAPER TRADE — SIMULATED EXECUTION ONLY):"]
             for p in rows:
                 lines.append(f"- {p.contract_symbol} | {p.status} | qty={p.open_qty} | entry={p.avg_entry_price} | mark={p.last_mark_price} | SL={p.stop_loss_price} | T={p.target_price}")
             reply = "\n".join(lines)
-    elif cmd == "/paper_trades":
+    elif resolved_cmd == "/paper_trades":
         from app.models.paper_trading import PaperTrade
 
         rows = list(db.execute(select(PaperTrade).order_by(PaperTrade.id.desc()).limit(5)).scalars().all())
         if not rows:
-            reply = "No completed paper trades recorded."
+            reply = "No completed paper trades recorded (0 trades)."
         else:
-            lines = ["Latest Completed Paper Trades (PAPER ONLY):"]
+            lines = ["Latest Completed Paper Trades (PAPER TRADE — SIMULATED EXECUTION ONLY):"]
             for t in rows:
                 lines.append(f"- {t.session_date_ist} | {t.contract_symbol} | {t.exit_reason} | net={t.net_pnl_inr}")
             reply = "\n".join(lines)
-    elif cmd == "/paper_summary":
+    elif resolved_cmd == "/paper_summary":
         from app.models.paper_trading import PaperDailySummary
 
         d = db.execute(select(PaperDailySummary).order_by(PaperDailySummary.session_date_ist.desc()).limit(1)).scalar_one_or_none()
@@ -409,13 +515,14 @@ def handle_telegram_command(
             reply = "No durable paper daily summaries recorded."
         else:
             wr = f"{round(d.winning_trades / d.trades_count * 100, 1)}%" if d.trades_count > 0 else "Unavailable (0 trades)"
+            zero_tag = " [ZERO-TRADE SESSION]" if d.trades_count == 0 else ""
             reply = (
-                f"Daily Paper Summary ({d.session_date_ist})\n"
+                f"Daily Paper Summary ({d.session_date_ist}){zero_tag}\n"
                 f"Equity: {d.closing_equity_inr} (Open: {d.opening_equity_inr})\n"
                 f"Trades: {d.trades_count} | Win Rate: {wr}\n"
                 f"Realized Net: {d.realized_pnl_inr} | Charges: {d.total_charges_inr}"
             )
-    elif cmd == "/paper_recon":
+    elif resolved_cmd == "/paper_recon":
         from app.models.paper_trading import PaperReconciliationReport
 
         r = db.execute(select(PaperReconciliationReport).order_by(PaperReconciliationReport.id.desc()).limit(1)).scalar_one_or_none()
@@ -428,9 +535,14 @@ def handle_telegram_command(
             "authorized": True,
             "command": cmd,
             "reply": (
-                "Read-only commands: /status, /model, /market, /signals, /health, /errors, /report, /uptime, "
+                "Read-only commands: "
+                "/status, /model, /market, /signals, /health, /errors, /report, /uptime, "
+                "/portfolio, /positions, /trades, /pnl, /risk, /session, /reconciliation, /help, "
                 "/paper_status, /paper_account, /paper_positions, /paper_trades, /paper_summary, /paper_recon"
             ),
         }
 
-    return {"authorized": True, "command": cmd, "reply": redact_secrets(reply, s)}
+    safe_reply = redact_secrets(reply, s)
+    if len(safe_reply) > 3900:
+        safe_reply = safe_reply[:3885] + "\n...(truncated)"
+    return {"authorized": True, "command": cmd, "reply": safe_reply}

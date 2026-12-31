@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     TELEGRAM_CHAT_ID: str = ""
     TELEGRAM_ALERTS_ENABLED: bool = False
     TELEGRAM_ALLOWED_CHAT_IDS: list[str] = Field(default_factory=list)
+    TELEGRAM_ALLOWED_USER_IDS: list[str] = Field(default_factory=list)
     TELEGRAM_WEBHOOK_SECRET: str = ""
     TELEGRAM_REQUEST_TIMEOUT: int = Field(default=10, ge=1, le=30)
     TELEGRAM_MAX_RETRIES: int = Field(default=3, ge=0, le=5)
@@ -82,7 +83,7 @@ class Settings(BaseSettings):
     PAPER_ENTRY_START_IST: str = "09:45"
     PAPER_EXECUTION_QUOTE_FRESHNESS_MAX_SECONDS: float = Field(default=15.0, gt=0.0, le=60.0)
 
-    @field_validator("CORS_ORIGINS", "TELEGRAM_ALLOWED_CHAT_IDS", mode="before")
+    @field_validator("CORS_ORIGINS", "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_ALLOWED_USER_IDS", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: str | list[str]) -> list[str]:
         if isinstance(value, str):

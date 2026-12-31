@@ -568,31 +568,32 @@ def execute_paper_entry(
         assert_account_invariants(acc)
         sync_risk_capital_account(db, acc, as_of_utc=now)
 
-        db.commit()
-        try:
-            from app.services.notifications.paper_notifications import enqueue_paper_notification
+        from app.services.notifications.paper_notifications import enqueue_paper_notification
 
-            enqueue_paper_notification(
-                db,
-                account_uid=acc.account_uid,
-                event_type="PAPER_ENTRY_FILLED",
-                dedup_key=f"paper_entry:{order.order_uid}",
-                payload={
-                    "account_uid": acc.account_uid,
-                    "contract_symbol": inst.symbol,
-                    "direction": ml_log.decision,
-                    "fill_qty": fill_qty,
-                    "fill_price": str(fill_price_d),
-                    "cost_basis_inr": str(cost_basis_d),
-                    "entry_charges_inr": str(entry_charges_d),
-                    "stop_loss_price": str(pos.stop_loss_price),
-                    "target_price": str(pos.target_price),
-                },
-                as_of_timestamp=now,
-                settings=s,
-            )
-        except Exception:
-            db.rollback()
+        enqueue_paper_notification(
+            db,
+            account_uid=acc.account_uid,
+            event_type="PAPER_ENTRY_FILLED",
+            dedup_key=f"paper_entry:{order.order_uid}",
+            payload={
+                "account_uid": acc.account_uid,
+                "contract_symbol": inst.symbol,
+                "direction": ml_log.decision,
+                "fill_qty": fill_qty,
+                "fill_price": str(fill_price_d),
+                "ml_raw_score": str(ml_log.raw_movement_score),
+                "cost_basis_inr": str(cost_basis_d),
+                "entry_charges_inr": str(entry_charges_d),
+                "stop_loss_price": str(pos.stop_loss_price),
+                "target_price": str(pos.target_price),
+                "available_cash_after": str(acc.available_cash),
+                "total_equity_after": str(acc.total_equity),
+            },
+            as_of_timestamp=now,
+            settings=s,
+            commit=False,
+        )
+        db.commit()
         return {
             "executed": True,
             "status": "FILLED",

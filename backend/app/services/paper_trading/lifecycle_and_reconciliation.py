@@ -150,22 +150,21 @@ def authorize_paper_session(
         sess.revoked_by = None
         sess.revoked_reason = None
         sess.updated_at = now
-        db.commit()
-    db.refresh(sess)
-    try:
-        from app.services.notifications.paper_notifications import enqueue_paper_notification
 
-        enqueue_paper_notification(
-            db,
-            account_uid=account_uid,
-            event_type="PAPER_SESSION_AUTHORIZED",
-            dedup_key=f"paper_sess_auth:{sess.session_uid}:{sess.authorized_at.isoformat() if sess.authorized_at else sess_date.isoformat()}",
-            payload={"account_uid": account_uid, "session_date_ist": sess_date.isoformat(), "authorized_by": sess.authorized_by, "expires_at": sess.expires_at.isoformat() if sess.expires_at else None},
-            as_of_timestamp=now,
-            settings=s,
-        )
-    except Exception:
-        db.rollback()
+    from app.services.notifications.paper_notifications import enqueue_paper_notification
+
+    enqueue_paper_notification(
+        db,
+        account_uid=account_uid,
+        event_type="PAPER_SESSION_AUTHORIZED",
+        dedup_key=f"paper_sess_auth:{sess.session_uid if sess.session_uid else sess_date.isoformat()}:{now.isoformat()}",
+        payload={"account_uid": account_uid, "session_date_ist": sess_date.isoformat(), "authorized_by": sess.authorized_by, "expires_at": sess.expires_at.isoformat() if sess.expires_at else None},
+        as_of_timestamp=now,
+        settings=s,
+        commit=False,
+    )
+    db.commit()
+    db.refresh(sess)
     return sess
 
 
@@ -199,22 +198,20 @@ def revoke_paper_session(
     if sess.status in ("AUTHORIZED", "PRE_MARKET_READY", "OBSERVATION", "ACTIVE"):
         sess.status = "ENTRY_CLOSED"
     sess.updated_at = now
+    from app.services.notifications.paper_notifications import enqueue_paper_notification
+
+    enqueue_paper_notification(
+        db,
+        account_uid=account_uid,
+        event_type="PAPER_SESSION_REVOKED",
+        dedup_key=f"paper_sess_rev:{sess.session_uid}:{sess.revoked_at.isoformat() if sess.revoked_at else session_date_ist.isoformat()}",
+        payload={"account_uid": account_uid, "session_date_ist": session_date_ist.isoformat(), "reason": reason},
+        as_of_timestamp=now,
+        settings=s,
+        commit=False,
+    )
     db.commit()
     db.refresh(sess)
-    try:
-        from app.services.notifications.paper_notifications import enqueue_paper_notification
-
-        enqueue_paper_notification(
-            db,
-            account_uid=account_uid,
-            event_type="PAPER_SESSION_REVOKED",
-            dedup_key=f"paper_sess_rev:{sess.session_uid}:{sess.revoked_at.isoformat() if sess.revoked_at else session_date_ist.isoformat()}",
-            payload={"account_uid": account_uid, "session_date_ist": session_date_ist.isoformat(), "reason": reason},
-            as_of_timestamp=now,
-            settings=s,
-        )
-    except Exception:
-        db.rollback()
     return sess
 
 
@@ -297,6 +294,17 @@ def recover_paper_account_state(
             acc.updated_at = now
             _update_equity_and_drawdown(acc)
             sync_risk_capital_account(db, acc, as_of_utc=now)
+            from app.services.notifications.paper_notifications import enqueue_paper_notification
+
+            enqueue_paper_notification(
+                db,
+                account_uid=account_uid,
+                event_type="PAPER_WORKER_RECOVERY",
+                dedup_key=f"paper_recovery:{account_uid}:{':'.join(sorted(released_orders))[:80]}",
+                payload={"account_uid": account_uid, "released_orders": released_orders, "count": len(released_orders)},
+                as_of_timestamp=now,
+                commit=False,
+            )
 
         open_positions = list(
             db.execute(
@@ -363,9 +371,12 @@ def run_paper_deadline_tick(
     sess_date = ist_now.date()
     cfg, _ = load_risk_config()
 
+    t_entry_start = datetime.strptime(s.PAPER_ENTRY_START_IST, "%H:%M").time()
     t_cutoff = datetime.strptime(cfg.session_and_expiry.entry_cutoff_ist, "%H:%M").time()
     t_sqoff = datetime.strptime(cfg.session_and_expiry.mandatory_square_off_ist, "%H:%M").time()
     t_close = time(15, 30)
+
+    from app.services.notifications.paper_notifications import enqueue_paper_notification
 
     sess = db.execute(
         select(PaperSession).where(PaperSession.account_uid == account_uid, PaperSession.session_date_ist == sess_date)
@@ -375,11 +386,58 @@ def run_paper_deadline_tick(
         if now >= exp_utc and sess.status in ("AUTHORIZED", "PRE_MARKET_READY", "OBSERVATION", "ACTIVE"):
             sess.status = "ENTRY_CLOSED"
             sess.updated_at = now
+            enqueue_paper_notification(
+                db,
+                account_uid=account_uid,
+                event_type="PAPER_SESSION_EXPIRED",
+                dedup_key=f"paper_sess_exp:{sess.session_uid}",
+                payload={"account_uid": account_uid, "session_date_ist": sess_date.isoformat(), "expires_at": exp_utc.isoformat()},
+                as_of_timestamp=now,
+                settings=s,
+                commit=False,
+            )
             db.commit()
+
+    if sess is not None and sess.status in ("AUTHORIZED", "PRE_MARKET_READY", "OBSERVATION") and ist_now.time() >= time(9, 15) and ist_now.time() < t_cutoff:
+        sess.status = "ACTIVE" if ist_now.time() >= t_entry_start else "OBSERVATION"
+        sess.updated_at = now
+        enqueue_paper_notification(
+            db,
+            account_uid=account_uid,
+            event_type="PAPER_SESSION_STARTED",
+            dedup_key=f"paper_sess_start:{account_uid}:{sess_date.isoformat()}",
+            payload={"account_uid": account_uid, "session_date_ist": sess_date.isoformat(), "status": sess.status},
+            as_of_timestamp=now,
+            settings=s,
+            commit=False,
+        )
+        db.commit()
+
+    if sess is not None and sess.status == "ACTIVE" and t_entry_start <= ist_now.time() < t_cutoff:
+        enqueue_paper_notification(
+            db,
+            account_uid=account_uid,
+            event_type="PAPER_ENTRY_WINDOW_OPENED",
+            dedup_key=f"paper_entry_open:{account_uid}:{sess_date.isoformat()}",
+            payload={"account_uid": account_uid, "session_date_ist": sess_date.isoformat(), "entry_start_ist": s.PAPER_ENTRY_START_IST},
+            as_of_timestamp=now,
+            settings=s,
+            commit=True,
+        )
 
     if ist_now.time() >= t_cutoff and sess is not None and sess.status in ("AUTHORIZED", "PRE_MARKET_READY", "OBSERVATION", "ACTIVE"):
         sess.status = "ENTRY_CLOSED"
         sess.updated_at = now
+        enqueue_paper_notification(
+            db,
+            account_uid=account_uid,
+            event_type="PAPER_ENTRY_CUTOFF_REACHED",
+            dedup_key=f"paper_entry_cutoff:{account_uid}:{sess_date.isoformat()}",
+            payload={"account_uid": account_uid, "session_date_ist": sess_date.isoformat(), "cutoff_ist": cfg.session_and_expiry.entry_cutoff_ist},
+            as_of_timestamp=now,
+            settings=s,
+            commit=False,
+        )
         db.commit()
 
     sqoff_res = None
@@ -387,6 +445,16 @@ def run_paper_deadline_tick(
         if sess is not None and sess.status in ("AUTHORIZED", "PRE_MARKET_READY", "OBSERVATION", "ACTIVE", "ENTRY_CLOSED", "DEGRADED"):
             sess.status = "SQUARE_OFF"
             sess.updated_at = now
+            enqueue_paper_notification(
+                db,
+                account_uid=account_uid,
+                event_type="PAPER_MANDATORY_SQUARE_OFF",
+                dedup_key=f"paper_sqoff:{account_uid}:{sess_date.isoformat()}",
+                payload={"account_uid": account_uid, "session_date_ist": sess_date.isoformat(), "square_off_ist": cfg.session_and_expiry.mandatory_square_off_ist},
+                as_of_timestamp=now,
+                settings=s,
+                commit=False,
+            )
             db.commit()
         sqoff_res = run_mandatory_square_off(
             db,
@@ -417,6 +485,17 @@ def run_paper_deadline_tick(
         if sess is not None and sess.status not in ("COMPLETED", "FAILED", "UNRESOLVED_EXPOSURE"):
             sess.status = "UNRESOLVED_EXPOSURE" if summary_res["unresolved_positions_count"] > 0 else "COMPLETED"
             sess.updated_at = now
+            if sess.status == "COMPLETED":
+                enqueue_paper_notification(
+                    db,
+                    account_uid=account_uid,
+                    event_type="PAPER_SESSION_COMPLETED",
+                    dedup_key=f"paper_sess_done:{account_uid}:{sess_date.isoformat()}",
+                    payload={"account_uid": account_uid, "session_date_ist": sess_date.isoformat(), "completed_trades": summary_res["completed_trades"]},
+                    as_of_timestamp=now,
+                    settings=s,
+                    commit=False,
+                )
             db.commit()
 
     return {
@@ -708,22 +787,20 @@ def reconcile_daily_ledger(
         sess.reconciliation_status = status
         sess.updated_at = now
 
+    if status == "FAILED":
+        from app.services.notifications.paper_notifications import enqueue_paper_notification
+
+        enqueue_paper_notification(
+            db,
+            account_uid=account_uid,
+            event_type="PAPER_RECONCILIATION_FAILED",
+            dedup_key=f"paper_recon_fail:{report.report_uid}",
+            payload={"account_uid": account_uid, "report_uid": report.report_uid, "session_date_ist": sess_date.isoformat()},
+            as_of_timestamp=now,
+            commit=False,
+        )
     db.commit()
     db.refresh(report)
-    if status == "FAILED":
-        try:
-            from app.services.notifications.paper_notifications import enqueue_paper_notification
-
-            enqueue_paper_notification(
-                db,
-                account_uid=account_uid,
-                event_type="PAPER_RECONCILIATION_FAILED",
-                dedup_key=f"paper_recon_fail:{report.report_uid}",
-                payload={"account_uid": account_uid, "report_uid": report.report_uid, "session_date_ist": sess_date.isoformat()},
-                as_of_timestamp=now,
-            )
-        except Exception:
-            db.rollback()
     return {
         "report_uid": report.report_uid,
         "status": status,
@@ -892,6 +969,7 @@ def generate_paper_daily_summary(
         "session_status": sess.status if sess else ("UNRESOLVED_EXPOSURE" if unresolved else "COMPLETED"),
         "opening_capital_inr": str(existing.opening_equity_inr),
         "closing_equity_inr": str(existing.closing_equity_inr),
+        "available_cash_inr": str(_d(acc.available_cash)),
         "total_eligible_signals": sum(1 for m in ml_logs if m.decision in ("BUY_CE", "BUY_PE")),
         "ml_rejected_signals": ml_rejected,
         "missing_feature_rejections": missing_feat_rej,
@@ -923,17 +1001,16 @@ def generate_paper_daily_summary(
         "frozen_model_uid": "full_99_baseline_control_binary_lr_906a5473",
         "frozen_checksums_matched": checksums["all_matched"],
     }
-    try:
-        from app.services.notifications.paper_notifications import enqueue_paper_notification
+    from app.services.notifications.paper_notifications import enqueue_paper_notification
 
-        enqueue_paper_notification(
-            db,
-            account_uid=account_uid,
-            event_type="PAPER_DAILY_REPORT",
-            dedup_key=f"paper_daily:{account_uid}:{sess_date.isoformat()}",
-            payload=summary_payload,
-            as_of_timestamp=now,
-        )
-    except Exception:
-        db.rollback()
+    enqueue_paper_notification(
+        db,
+        account_uid=account_uid,
+        event_type="PAPER_DAILY_REPORT",
+        dedup_key=f"paper_daily:{account_uid}:{sess_date.isoformat()}",
+        payload=summary_payload,
+        as_of_timestamp=now,
+        commit=False,
+    )
+    db.commit()
     return summary_payload

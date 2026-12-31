@@ -261,18 +261,24 @@ class PaperWorkerLease(Base):
 
 class PaperNotificationOutbox(Base):
     __tablename__ = "paper_notification_outbox"
-    __table_args__ = (Index("ix_paper_notif_status_retry", "status", "next_retry_at"),)
+    __table_args__ = (
+        Index("ix_paper_notif_status_retry", "status", "next_retry_at"),
+        Index("ix_paper_notif_priority_id", "priority", "id"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     outbox_uid: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     dedup_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
     account_uid: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
     message_text: Mapped[str] = mapped_column(Text, nullable=False)
     payload_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="PENDING")
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    claimed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    claim_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(String(512), nullable=True)

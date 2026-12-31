@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse
 from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.logging import get_logger, setup_logging
+from app.db.session import SessionLocal
+from app.services.notifications.paper_notifications import get_paper_outbox_dispatcher
 from app.services.notifications.telegram import get_telegram_notifier
 
 settings = get_settings()
@@ -17,7 +19,7 @@ logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Log application lifecycle events."""
+    """Log application lifecycle events and manage bounded notification dispatcher."""
     logger.info(
         "Starting %s v%s (env=%s, live_trading=%s)",
         settings.APP_NAME,
@@ -25,12 +27,15 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         settings.APP_ENV,
         settings.LIVE_TRADING_ENABLED,
     )
+    if settings.APP_ENV != "test" and settings.TELEGRAM_ALERTS_ENABLED:
+        get_paper_outbox_dispatcher().start(session_factory=SessionLocal, settings=settings)
     get_telegram_notifier().notify_event(
         "SYSTEM_STARTUP",
         {"env": settings.APP_ENV, "version": settings.APP_VERSION, "live_trading": settings.LIVE_TRADING_ENABLED},
         dedup_key="SYSTEM_STARTUP",
     )
     yield
+    get_paper_outbox_dispatcher().stop()
     get_telegram_notifier().notify_event("CLEAN_SHUTDOWN", {"env": settings.APP_ENV}, dedup_key="CLEAN_SHUTDOWN")
     logger.info("Shutting down %s", settings.APP_NAME)
 

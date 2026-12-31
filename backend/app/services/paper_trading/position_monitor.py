@@ -186,14 +186,68 @@ def _auto_halt_kill_switch_if_breached(
     acc: PaperAccount,
     cfg: RiskConfig,
     now: datetime,
+    settings: Settings | None = None,
 ) -> None:
+    from app.services.notifications.paper_notifications import enqueue_paper_notification
+
     init_cap = _d(acc.initial_capital)
     daily_breach = cfg.kill_switch.auto_halt_on_daily_loss and (
         _d(acc.daily_realized_pnl) <= -(init_cap * _d(cfg.capital.max_daily_loss_pct))
     )
+    weekly_breach = _d(acc.weekly_realized_pnl) <= -(init_cap * _d(cfg.capital.max_weekly_loss_pct))
     dd_breach = cfg.kill_switch.auto_halt_on_drawdown and (
         Decimal(str(acc.current_drawdown_pct)) >= Decimal(str(cfg.capital.max_portfolio_drawdown_pct))
     )
+    sess_date_str = now.astimezone(IST).date().isoformat()
+    iso_week = now.astimezone(IST).date().isocalendar()
+    week_key = f"{iso_week.year}-W{iso_week.week:02d}"
+
+    if daily_breach:
+        enqueue_paper_notification(
+            db,
+            account_uid=acc.account_uid,
+            event_type="PAPER_DAILY_LOSS_LIMIT",
+            dedup_key=f"paper_risk_daily:{acc.account_uid}:{sess_date_str}",
+            payload={
+                "account_uid": acc.account_uid,
+                "daily_realized_pnl": str(acc.daily_realized_pnl),
+                "limit_pct": str(cfg.capital.max_daily_loss_pct),
+            },
+            as_of_timestamp=now,
+            settings=settings,
+            commit=False,
+        )
+    if weekly_breach:
+        enqueue_paper_notification(
+            db,
+            account_uid=acc.account_uid,
+            event_type="PAPER_WEEKLY_LOSS_LIMIT",
+            dedup_key=f"paper_risk_weekly:{acc.account_uid}:{week_key}",
+            payload={
+                "account_uid": acc.account_uid,
+                "weekly_realized_pnl": str(acc.weekly_realized_pnl),
+                "limit_pct": str(cfg.capital.max_weekly_loss_pct),
+            },
+            as_of_timestamp=now,
+            settings=settings,
+            commit=False,
+        )
+    if dd_breach:
+        enqueue_paper_notification(
+            db,
+            account_uid=acc.account_uid,
+            event_type="PAPER_MAX_DRAWDOWN",
+            dedup_key=f"paper_risk_dd:{acc.account_uid}:{sess_date_str}",
+            payload={
+                "account_uid": acc.account_uid,
+                "current_drawdown_pct": str(acc.current_drawdown_pct),
+                "limit_pct": str(cfg.capital.max_portfolio_drawdown_pct),
+            },
+            as_of_timestamp=now,
+            settings=settings,
+            commit=False,
+        )
+
     if not (daily_breach or dd_breach):
         return
 
@@ -226,6 +280,16 @@ def _auto_halt_kill_switch_if_breached(
             authorized_by="PAPER_MONITOR",
             created_at=now,
         )
+    )
+    enqueue_paper_notification(
+        db,
+        account_uid=acc.account_uid,
+        event_type="PAPER_KILL_SWITCH_HALT",
+        dedup_key=f"paper_ks_halt:{acc.account_uid}:{reason}:{sess_date_str}",
+        payload={"account_uid": acc.account_uid, "reason": reason, "daily_pnl": str(acc.daily_realized_pnl)},
+        as_of_timestamp=now,
+        settings=settings,
+        commit=False,
     )
 
 
@@ -296,21 +360,19 @@ def execute_paper_exit(
                 event_type="UNRESOLVED_EXPOSURE", new_status="UNRESOLVED_EXIT",
                 now=now, details={"exit_reason": exit_reason},
             )
-            db.commit()
-            try:
-                from app.services.notifications.paper_notifications import enqueue_paper_notification
+            from app.services.notifications.paper_notifications import enqueue_paper_notification
 
-                enqueue_paper_notification(
-                    db,
-                    account_uid=acc.account_uid,
-                    event_type="PAPER_UNRESOLVED_EXPOSURE",
-                    dedup_key=f"paper_unres:{pos.position_uid}:{ist_now.date().isoformat()}",
-                    payload={"account_uid": acc.account_uid, "contract_symbol": pos.contract_symbol, "open_qty": pos.open_qty, "reason": "UNRESOLVED_MARKET_CLOSED"},
-                    as_of_timestamp=now,
-                    settings=s,
-                )
-            except Exception:
-                db.rollback()
+            enqueue_paper_notification(
+                db,
+                account_uid=acc.account_uid,
+                event_type="PAPER_UNRESOLVED_EXPOSURE",
+                dedup_key=f"paper_unres:{pos.position_uid}:{ist_now.date().isoformat()}",
+                payload={"account_uid": acc.account_uid, "contract_symbol": pos.contract_symbol, "open_qty": pos.open_qty, "reason": "UNRESOLVED_MARKET_CLOSED"},
+                as_of_timestamp=now,
+                settings=s,
+                commit=False,
+            )
+            db.commit()
             return {"exited": False, "status": "UNRESOLVED_EXIT", "reason": "UNRESOLVED_MARKET_CLOSED", "position_uid": pos.position_uid}
 
         inst = db.execute(select(Instrument).where(Instrument.id == pos.instrument_id)).scalar_one_or_none()
@@ -515,32 +577,34 @@ def execute_paper_exit(
             elif net_pnl_d > Decimal("0.0000"):
                 risk_acc.consecutive_losses = 0
                 risk_acc.cooldown_until = None
-        _auto_halt_kill_switch_if_breached(db, acc=acc, cfg=cfg, now=now)
+        _auto_halt_kill_switch_if_breached(db, acc=acc, cfg=cfg, now=now, settings=s)
 
+        from app.services.notifications.paper_notifications import enqueue_paper_notification
+
+        enqueue_paper_notification(
+            db,
+            account_uid=acc.account_uid,
+            event_type="PAPER_EXIT_FILLED",
+            dedup_key=f"paper_exit:{trade.trade_uid}",
+            payload={
+                "account_uid": acc.account_uid,
+                "contract_symbol": inst.symbol,
+                "exit_reason": exit_reason,
+                "fill_qty": fill_qty,
+                "fill_price": str(fill_price_d),
+                "entry_charges_inr": str(total_trade_charges_d - exit_charges_d),
+                "exit_charges_inr": str(exit_charges_d),
+                "total_trade_charges_inr": str(total_trade_charges_d),
+                "gross_pnl_inr": str(gross_pnl_d),
+                "net_pnl_inr": str(net_pnl_d),
+                "available_cash_after": str(acc.available_cash),
+                "total_equity_after": str(acc.total_equity),
+            },
+            as_of_timestamp=now,
+            settings=s,
+            commit=False,
+        )
         db.commit()
-        try:
-            from app.services.notifications.paper_notifications import enqueue_paper_notification
-
-            enqueue_paper_notification(
-                db,
-                account_uid=acc.account_uid,
-                event_type="PAPER_EXIT_FILLED",
-                dedup_key=f"paper_exit:{trade.trade_uid}",
-                payload={
-                    "account_uid": acc.account_uid,
-                    "contract_symbol": inst.symbol,
-                    "exit_reason": exit_reason,
-                    "fill_qty": fill_qty,
-                    "fill_price": str(fill_price_d),
-                    "gross_pnl_inr": str(gross_pnl_d),
-                    "total_trade_charges_inr": str(total_trade_charges_d),
-                    "net_pnl_inr": str(net_pnl_d),
-                },
-                as_of_timestamp=now,
-                settings=s,
-            )
-        except Exception:
-            db.rollback()
         return {
             "exited": True,
             "status": "CLOSED",
@@ -735,6 +799,43 @@ def monitor_open_positions(
     _update_equity_and_drawdown(acc_locked)
     assert_account_invariants(acc_locked)
     sync_risk_capital_account(db, acc_locked, as_of_utc=now)
+
+    from app.models.paper_trading import PaperNotificationOutbox
+    from app.services.notifications.paper_notifications import enqueue_paper_notification
+
+    sess_date_str = now.astimezone(IST).date().isoformat()
+    degraded_reason = "FEED_DISCONNECTED" if not feed_connected else ("STALE_OR_MISSING_QUOTES" if stale_count > 0 else None)
+    if degraded_reason is not None:
+        enqueue_paper_notification(
+            db,
+            account_uid=account_uid,
+            event_type="PAPER_STALE_FEED_OR_DISCONNECT",
+            dedup_key=f"paper_feed_degraded:{account_uid}:{sess_date_str}:{degraded_reason}",
+            payload={"account_uid": account_uid, "reason": degraded_reason, "stale_positions": stale_count},
+            as_of_timestamp=now,
+            settings=s,
+            commit=False,
+        )
+    else:
+        prior_degraded = db.execute(
+            select(PaperNotificationOutbox.id).where(
+                PaperNotificationOutbox.account_uid == account_uid,
+                PaperNotificationOutbox.event_type == "PAPER_STALE_FEED_OR_DISCONNECT",
+                PaperNotificationOutbox.dedup_key.like(f"paper_feed_degraded:{account_uid}:{sess_date_str}:%"),
+            ).limit(1)
+        ).scalar_one_or_none()
+        if prior_degraded is not None:
+            enqueue_paper_notification(
+                db,
+                account_uid=account_uid,
+                event_type="PAPER_FEED_RECOVERED",
+                dedup_key=f"paper_feed_recovered:{account_uid}:{sess_date_str}",
+                payload={"account_uid": account_uid, "feed_status": "LIVE"},
+                as_of_timestamp=now,
+                settings=s,
+                commit=False,
+            )
+
     db.commit()
 
     return {
