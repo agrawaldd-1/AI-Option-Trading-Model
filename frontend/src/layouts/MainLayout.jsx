@@ -26,7 +26,7 @@ export default function MainLayout({ children }) {
               </div>
             </div>
 
-            <nav className="flex items-center gap-2" aria-label="Primary">
+            <nav className="flex flex-wrap items-center gap-2" aria-label="Primary">
               <NavLink to="/" end className={navLinkClass}>
                 System Status
               </NavLink>
@@ -59,6 +59,9 @@ export default function MainLayout({ children }) {
               </NavLink>
               <NavLink to="/risk-management" className={navLinkClass}>
                 Risk Management
+              </NavLink>
+              <NavLink to="/paper-trading" className={navLinkClass}>
+                Paper Trading
               </NavLink>
               <NavLink to="/backtesting" className={navLinkClass}>
                 Backtesting
