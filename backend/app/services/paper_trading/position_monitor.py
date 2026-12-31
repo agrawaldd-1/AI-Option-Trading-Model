@@ -297,6 +297,20 @@ def execute_paper_exit(
                 now=now, details={"exit_reason": exit_reason},
             )
             db.commit()
+            try:
+                from app.services.notifications.paper_notifications import enqueue_paper_notification
+
+                enqueue_paper_notification(
+                    db,
+                    account_uid=acc.account_uid,
+                    event_type="PAPER_UNRESOLVED_EXPOSURE",
+                    dedup_key=f"paper_unres:{pos.position_uid}:{ist_now.date().isoformat()}",
+                    payload={"account_uid": acc.account_uid, "contract_symbol": pos.contract_symbol, "open_qty": pos.open_qty, "reason": "UNRESOLVED_MARKET_CLOSED"},
+                    as_of_timestamp=now,
+                    settings=s,
+                )
+            except Exception:
+                db.rollback()
             return {"exited": False, "status": "UNRESOLVED_EXIT", "reason": "UNRESOLVED_MARKET_CLOSED", "position_uid": pos.position_uid}
 
         inst = db.execute(select(Instrument).where(Instrument.id == pos.instrument_id)).scalar_one_or_none()
@@ -504,6 +518,29 @@ def execute_paper_exit(
         _auto_halt_kill_switch_if_breached(db, acc=acc, cfg=cfg, now=now)
 
         db.commit()
+        try:
+            from app.services.notifications.paper_notifications import enqueue_paper_notification
+
+            enqueue_paper_notification(
+                db,
+                account_uid=acc.account_uid,
+                event_type="PAPER_EXIT_FILLED",
+                dedup_key=f"paper_exit:{trade.trade_uid}",
+                payload={
+                    "account_uid": acc.account_uid,
+                    "contract_symbol": inst.symbol,
+                    "exit_reason": exit_reason,
+                    "fill_qty": fill_qty,
+                    "fill_price": str(fill_price_d),
+                    "gross_pnl_inr": str(gross_pnl_d),
+                    "total_trade_charges_inr": str(total_trade_charges_d),
+                    "net_pnl_inr": str(net_pnl_d),
+                },
+                as_of_timestamp=now,
+                settings=s,
+            )
+        except Exception:
+            db.rollback()
         return {
             "exited": True,
             "status": "CLOSED",

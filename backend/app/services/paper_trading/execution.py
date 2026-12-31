@@ -569,6 +569,30 @@ def execute_paper_entry(
         sync_risk_capital_account(db, acc, as_of_utc=now)
 
         db.commit()
+        try:
+            from app.services.notifications.paper_notifications import enqueue_paper_notification
+
+            enqueue_paper_notification(
+                db,
+                account_uid=acc.account_uid,
+                event_type="PAPER_ENTRY_FILLED",
+                dedup_key=f"paper_entry:{order.order_uid}",
+                payload={
+                    "account_uid": acc.account_uid,
+                    "contract_symbol": inst.symbol,
+                    "direction": ml_log.decision,
+                    "fill_qty": fill_qty,
+                    "fill_price": str(fill_price_d),
+                    "cost_basis_inr": str(cost_basis_d),
+                    "entry_charges_inr": str(entry_charges_d),
+                    "stop_loss_price": str(pos.stop_loss_price),
+                    "target_price": str(pos.target_price),
+                },
+                as_of_timestamp=now,
+                settings=s,
+            )
+        except Exception:
+            db.rollback()
         return {
             "executed": True,
             "status": "FILLED",

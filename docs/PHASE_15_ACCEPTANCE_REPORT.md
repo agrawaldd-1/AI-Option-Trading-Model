@@ -22,3 +22,8 @@
 1. **Phase 15 Implementation Completeness:** **COMPLETE**
 2. **Phase 15 Local Technical Acceptance:** **PASSED**
 3. **Genuine Market-Hours Acceptance:** **PENDING** (remains pending until an actual live-market-hours paper trading session is executed and verified)
+
+## Remaining Phase 15 Validation Limitations
+- Successful uninterrupted raw-ingestion-to-entry evidence under genuine live market hours remains pending.
+- Multi-process OS-level lease fencing verification across separate container processes remains pending.
+- Full market-load validation under genuine live option-chain tick volume remains pending.

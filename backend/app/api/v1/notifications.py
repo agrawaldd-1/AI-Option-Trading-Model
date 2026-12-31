@@ -1,13 +1,16 @@
 import hmac
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.v1.risk import require_risk_auth
 from app.core.config import get_settings
 from app.db.session import get_db
+from app.models.paper_trading import PaperNotificationOutbox
+from app.services.notifications.paper_notifications import dispatch_pending_paper_notifications
 from app.services.notifications.telegram import (
     format_telegram_event,
     get_telegram_notifier,
@@ -75,3 +78,43 @@ def telegram_webhook(
     if res.get("reply"):
         notifier.send_message(res["reply"], chat_id=str(chat_id), force=True)
     return {"ok": True, "authorized": True, "command": res.get("command")}
+
+
+@router.get("/paper/outbox", dependencies=[Depends(require_risk_auth)])
+def get_paper_notification_outbox(
+    account_uid: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    q = select(PaperNotificationOutbox)
+    if account_uid:
+        q = q.where(PaperNotificationOutbox.account_uid == account_uid)
+    if status_filter:
+        q = q.where(PaperNotificationOutbox.status == status_filter)
+    rows = list(db.execute(q.order_by(PaperNotificationOutbox.id.desc()).limit(limit)).scalars().all())
+    return {
+        "items": [
+            {
+                "outbox_uid": r.outbox_uid,
+                "dedup_key": r.dedup_key,
+                "account_uid": r.account_uid,
+                "event_type": r.event_type,
+                "status": r.status,
+                "attempts": r.attempts,
+                "max_attempts": r.max_attempts,
+                "last_error": r.last_error,
+                "sent_at": r.sent_at,
+                "created_at": r.created_at,
+            }
+            for r in rows
+        ]
+    }
+
+
+@router.post("/paper/dispatch", dependencies=[Depends(require_risk_auth)])
+def post_dispatch_paper_notifications(
+    limit: int = Query(default=25, ge=1, le=100),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return dispatch_pending_paper_notifications(db, limit=limit)

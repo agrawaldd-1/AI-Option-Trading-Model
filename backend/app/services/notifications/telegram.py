@@ -349,11 +349,88 @@ def handle_telegram_command(
     elif cmd == "/uptime":
         uptime_sec = int((datetime.now(timezone.utc) - _PROCESS_START_UTC).total_seconds())
         reply = f"Process uptime: {uptime_sec}s | Started: {_ist_str(_PROCESS_START_UTC)}"
+    elif cmd == "/paper_status":
+        from app.models.paper_trading import PaperAccount, PaperPosition, PaperSession
+
+        today_ist = datetime.now(timezone.utc).astimezone(IST).date()
+        acc = db.execute(select(PaperAccount).where(PaperAccount.account_uid == "PAPER_DEFAULT")).scalar_one_or_none()
+        sess = db.execute(select(PaperSession).where(PaperSession.account_uid == "PAPER_DEFAULT", PaperSession.session_date_ist == today_ist)).scalar_one_or_none()
+        open_cnt = db.execute(select(func.count(PaperPosition.id)).where(PaperPosition.status.in_(("OPEN", "PENDING_EXIT")))).scalar() or 0
+        unres_cnt = db.execute(select(func.count(PaperPosition.id)).where(PaperPosition.status == "UNRESOLVED_EXIT")).scalar() or 0
+        reply = (
+            f"Paper Trading Status (PAPER ONLY | Real Execution: DISABLED)\n"
+            f"PAPER_TRADING_ENABLED={s.PAPER_TRADING_ENABLED} | PAPER_SESSION_AUTHORIZED={s.PAPER_SESSION_AUTHORIZED}\n"
+            f"Session ({today_ist}): {sess.status if sess else 'NOT_AUTHORIZED'}\n"
+            f"Open Positions: {open_cnt} | Unresolved: {unres_cnt}\n"
+            f"Account: {acc.account_uid if acc else 'NOT_INITIALIZED'}"
+        )
+    elif cmd == "/paper_account":
+        from app.models.paper_trading import PaperAccount
+
+        acc = db.execute(select(PaperAccount).where(PaperAccount.account_uid == "PAPER_DEFAULT")).scalar_one_or_none()
+        if acc is None:
+            reply = "Paper account PAPER_DEFAULT not initialized."
+        else:
+            net_r = acc.realized_pnl - acc.total_charges_inr
+            reply = (
+                f"Paper Account: {acc.account_uid} (PAPER ONLY)\n"
+                f"Initial: {acc.initial_capital} | Cash: {acc.available_cash}\n"
+                f"Equity: {acc.total_equity} | Cost Basis: {acc.position_cost_basis}\n"
+                f"Gross Realized: {acc.realized_pnl} | Charges: {acc.total_charges_inr} | Net Realized: {net_r}\n"
+                f"Unrealized: {acc.unrealized_pnl} | Drawdown: {acc.current_drawdown_pct}"
+            )
+    elif cmd == "/paper_positions":
+        from app.models.paper_trading import PaperPosition
+
+        rows = list(db.execute(select(PaperPosition).where(PaperPosition.status.in_(("OPEN", "PENDING_EXIT", "UNRESOLVED_EXIT"))).order_by(PaperPosition.id.desc()).limit(5)).scalars().all())
+        if not rows:
+            reply = "No open/pending/unresolved paper positions."
+        else:
+            lines = ["Active Paper Positions (PAPER ONLY):"]
+            for p in rows:
+                lines.append(f"- {p.contract_symbol} | {p.status} | qty={p.open_qty} | entry={p.avg_entry_price} | mark={p.last_mark_price} | SL={p.stop_loss_price} | T={p.target_price}")
+            reply = "\n".join(lines)
+    elif cmd == "/paper_trades":
+        from app.models.paper_trading import PaperTrade
+
+        rows = list(db.execute(select(PaperTrade).order_by(PaperTrade.id.desc()).limit(5)).scalars().all())
+        if not rows:
+            reply = "No completed paper trades recorded."
+        else:
+            lines = ["Latest Completed Paper Trades (PAPER ONLY):"]
+            for t in rows:
+                lines.append(f"- {t.session_date_ist} | {t.contract_symbol} | {t.exit_reason} | net={t.net_pnl_inr}")
+            reply = "\n".join(lines)
+    elif cmd == "/paper_summary":
+        from app.models.paper_trading import PaperDailySummary
+
+        d = db.execute(select(PaperDailySummary).order_by(PaperDailySummary.session_date_ist.desc()).limit(1)).scalar_one_or_none()
+        if d is None:
+            reply = "No durable paper daily summaries recorded."
+        else:
+            wr = f"{round(d.winning_trades / d.trades_count * 100, 1)}%" if d.trades_count > 0 else "Unavailable (0 trades)"
+            reply = (
+                f"Daily Paper Summary ({d.session_date_ist})\n"
+                f"Equity: {d.closing_equity_inr} (Open: {d.opening_equity_inr})\n"
+                f"Trades: {d.trades_count} | Win Rate: {wr}\n"
+                f"Realized Net: {d.realized_pnl_inr} | Charges: {d.total_charges_inr}"
+            )
+    elif cmd == "/paper_recon":
+        from app.models.paper_trading import PaperReconciliationReport
+
+        r = db.execute(select(PaperReconciliationReport).order_by(PaperReconciliationReport.id.desc()).limit(1)).scalar_one_or_none()
+        if r is None:
+            reply = "No paper reconciliation reports recorded."
+        else:
+            reply = f"Latest Paper Reconciliation ({r.session_date_ist}): {r.status} | Resolved={r.resolved} | Report={r.report_uid}"
     else:
         return {
             "authorized": True,
             "command": cmd,
-            "reply": "Read-only commands: /status, /model, /market, /signals, /health, /errors, /report, /uptime",
+            "reply": (
+                "Read-only commands: /status, /model, /market, /signals, /health, /errors, /report, /uptime, "
+                "/paper_status, /paper_account, /paper_positions, /paper_trades, /paper_summary, /paper_recon"
+            ),
         }
 
     return {"authorized": True, "command": cmd, "reply": redact_secrets(reply, s)}

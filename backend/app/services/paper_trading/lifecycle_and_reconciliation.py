@@ -152,6 +152,20 @@ def authorize_paper_session(
         sess.updated_at = now
         db.commit()
     db.refresh(sess)
+    try:
+        from app.services.notifications.paper_notifications import enqueue_paper_notification
+
+        enqueue_paper_notification(
+            db,
+            account_uid=account_uid,
+            event_type="PAPER_SESSION_AUTHORIZED",
+            dedup_key=f"paper_sess_auth:{sess.session_uid}:{sess.authorized_at.isoformat() if sess.authorized_at else sess_date.isoformat()}",
+            payload={"account_uid": account_uid, "session_date_ist": sess_date.isoformat(), "authorized_by": sess.authorized_by, "expires_at": sess.expires_at.isoformat() if sess.expires_at else None},
+            as_of_timestamp=now,
+            settings=s,
+        )
+    except Exception:
+        db.rollback()
     return sess
 
 
@@ -187,6 +201,20 @@ def revoke_paper_session(
     sess.updated_at = now
     db.commit()
     db.refresh(sess)
+    try:
+        from app.services.notifications.paper_notifications import enqueue_paper_notification
+
+        enqueue_paper_notification(
+            db,
+            account_uid=account_uid,
+            event_type="PAPER_SESSION_REVOKED",
+            dedup_key=f"paper_sess_rev:{sess.session_uid}:{sess.revoked_at.isoformat() if sess.revoked_at else session_date_ist.isoformat()}",
+            payload={"account_uid": account_uid, "session_date_ist": session_date_ist.isoformat(), "reason": reason},
+            as_of_timestamp=now,
+            settings=s,
+        )
+    except Exception:
+        db.rollback()
     return sess
 
 
@@ -682,6 +710,20 @@ def reconcile_daily_ledger(
 
     db.commit()
     db.refresh(report)
+    if status == "FAILED":
+        try:
+            from app.services.notifications.paper_notifications import enqueue_paper_notification
+
+            enqueue_paper_notification(
+                db,
+                account_uid=account_uid,
+                event_type="PAPER_RECONCILIATION_FAILED",
+                dedup_key=f"paper_recon_fail:{report.report_uid}",
+                payload={"account_uid": account_uid, "report_uid": report.report_uid, "session_date_ist": sess_date.isoformat()},
+                as_of_timestamp=now,
+            )
+        except Exception:
+            db.rollback()
     return {
         "report_uid": report.report_uid,
         "status": status,
@@ -845,7 +887,7 @@ def generate_paper_daily_summary(
         select(PaperSession).where(PaperSession.account_uid == account_uid, PaperSession.session_date_ist == sess_date)
     ).scalar_one_or_none()
 
-    return {
+    summary_payload = {
         "session_date_ist": sess_date.isoformat(),
         "session_status": sess.status if sess else ("UNRESOLVED_EXPOSURE" if unresolved else "COMPLETED"),
         "opening_capital_inr": str(existing.opening_equity_inr),
@@ -881,3 +923,17 @@ def generate_paper_daily_summary(
         "frozen_model_uid": "full_99_baseline_control_binary_lr_906a5473",
         "frozen_checksums_matched": checksums["all_matched"],
     }
+    try:
+        from app.services.notifications.paper_notifications import enqueue_paper_notification
+
+        enqueue_paper_notification(
+            db,
+            account_uid=account_uid,
+            event_type="PAPER_DAILY_REPORT",
+            dedup_key=f"paper_daily:{account_uid}:{sess_date.isoformat()}",
+            payload=summary_payload,
+            as_of_timestamp=now,
+        )
+    except Exception:
+        db.rollback()
+    return summary_payload
