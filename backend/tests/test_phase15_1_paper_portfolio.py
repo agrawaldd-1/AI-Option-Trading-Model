@@ -72,9 +72,12 @@ def test_idempotent_account_creation_and_configurable_capital():
         assert acc1.paper_only is True
         assert acc1.execution_authorized is False
 
-        # Modifying balance, then calling get_or_create again must NOT reset balance
+        # Modifying balance + syncing risk state, then calling get_or_create again must NOT reset balance
+        from app.services.paper_trading.portfolio import sync_risk_capital_account
+
         acc1.available_cash = Decimal("240000.0000")
         acc1.reserved_capital = Decimal("10000.0000")
+        sync_risk_capital_account(db, acc1)
         db.commit()
 
         acc2 = get_or_create_paper_account(db, account_uid="PAPER_TEST_1", initial_capital=Decimal("999999.0000"))

@@ -120,6 +120,30 @@ def _update_equity_and_drawdown(acc: PaperAccount) -> None:
         acc.current_drawdown_pct = dd
 
 
+def sync_risk_capital_account(db: Session, acc: PaperAccount, *, as_of_utc: datetime | None = None) -> None:
+    """Keep linked RiskCapitalAccount synchronized with authoritative PaperAccount state."""
+    risk_acc = db.execute(
+        select(RiskCapitalAccount).where(RiskCapitalAccount.account_uid == acc.risk_account_uid)
+    ).scalar_one_or_none()
+    if risk_acc is None:
+        return
+    now = as_of_utc or datetime.now(timezone.utc)
+    net_realized = _d(acc.realized_pnl) - _d(acc.total_charges_inr)
+    risk_acc.available_cash = float(_d(acc.available_cash))
+    risk_acc.reserved_capital = float(_d(acc.reserved_capital))
+    risk_acc.used_capital = float(_d(acc.position_cost_basis))
+    risk_acc.realized_pnl = float(net_realized)
+    risk_acc.unrealized_pnl = float(_d(acc.unrealized_pnl))
+    risk_acc.total_equity = float(_d(acc.total_equity))
+    risk_acc.max_equity = float(_d(acc.peak_equity))
+    risk_acc.current_drawdown_pct = float(acc.current_drawdown_pct)
+    risk_acc.open_positions_count = int(acc.open_positions_count)
+    risk_acc.daily_trades_count = int(acc.daily_trades_count)
+    risk_acc.daily_realized_pnl = float(_d(acc.daily_realized_pnl))
+    risk_acc.weekly_realized_pnl = float(_d(acc.weekly_realized_pnl))
+    risk_acc.updated_at = now
+
+
 def _lock_paper_account(db: Session, account_uid: str) -> PaperAccount:
     q = select(PaperAccount).where(PaperAccount.account_uid == account_uid)
     if db.bind is not None and db.bind.dialect.name == "postgresql":
@@ -311,6 +335,7 @@ def reserve_capital(
             execution_authorized=False,
         )
         db.add(order)
+        sync_risk_capital_account(db, acc, as_of_utc=now)
         db.commit()
         db.refresh(order)
         return order
@@ -357,6 +382,7 @@ def release_reservation(
         order.status = "CANCELLED"
         order.rejection_reason = reason
         order.updated_at = now
+        sync_risk_capital_account(db, acc, as_of_utc=now)
         db.commit()
         db.refresh(order)
         return order
@@ -387,7 +413,10 @@ def reconstruct_portfolio_state(db: Session, *, account_uid: str) -> dict[str, A
     calc_unrealized = sum((_d(p.unrealized_pnl_inr) for p in open_positions), Decimal("0.0000"))
     calc_reserved = sum((_d(o.reserved_amount_inr) for o in active_reservations), Decimal("0.0000"))
     calc_realized = sum((_d(t.gross_pnl_inr) for t in trades), Decimal("0.0000"))
-    calc_charges = sum((_d(f.charges_inr) for f in fills), Decimal("0.0000"))
+    calc_entry_charges = sum((_d(f.charges_inr) for f in fills if f.side == "BUY"), Decimal("0.0000"))
+    calc_exit_charges = sum((_d(f.charges_inr) for f in fills if f.side == "SELL"), Decimal("0.0000"))
+    calc_charges = calc_entry_charges + calc_exit_charges
+    calc_net_realized = calc_realized - calc_charges
 
     calc_avail = _d(acc.initial_capital) + calc_realized - calc_charges - calc_reserved - calc_cost_basis
     calc_equity = calc_avail + calc_reserved + calc_cost_basis + calc_unrealized
@@ -408,6 +437,11 @@ def reconstruct_portfolio_state(db: Session, *, account_uid: str) -> dict[str, A
         "active_reservations_count": len(active_reservations),
         "trades_count": len(trades),
         "fills_count": len(fills),
+        "gross_realized_pnl": str(calc_realized),
+        "entry_charges_inr": str(calc_entry_charges),
+        "exit_charges_inr": str(calc_exit_charges),
+        "total_charges_inr": str(calc_charges),
+        "net_realized_pnl": str(calc_net_realized),
         "drift": drift,
     }
 
@@ -425,6 +459,9 @@ def check_risk_account_consistency(db: Session, *, account_uid: str) -> dict[str
     return {
         "consistent": (
             abs(float(acc.initial_capital) - risk_acc.initial_capital) < 0.01
+            and abs(float(acc.available_cash) - risk_acc.available_cash) < 0.01
+            and abs(float(acc.reserved_capital) - risk_acc.reserved_capital) < 0.01
+            and abs(float(acc.total_equity) - risk_acc.total_equity) < 0.01
             and acc.risk_config_version == risk_acc.config_version
             and risk_acc.execution_authorized is False
         ),

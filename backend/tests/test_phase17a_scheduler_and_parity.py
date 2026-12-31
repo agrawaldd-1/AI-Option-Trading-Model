@@ -7,6 +7,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
+from app.db.session import get_db
 from app.main import app
 from app.models.live_data import LiveFeedHealth
 from app.services.ml.registry import _ARTIFACT_CACHE, load_portable_artifact
@@ -58,6 +59,16 @@ def test_scheduler_auth_replay_dry_run_isolation_and_restart_idempotency(monkeyp
     s = _sched_settings()
     monkeypatch.setattr("app.api.v1.scheduler.get_settings", lambda: s)
     monkeypatch.setattr("app.api.v1.risk.get_settings", lambda: s)
+    monkeypatch.setattr("app.db.session.SessionLocal", TestSessionLocal)
+
+    def _override_get_db():
+        db_gen = TestSessionLocal()
+        try:
+            yield db_gen
+        finally:
+            db_gen.close()
+
+    app.dependency_overrides[get_db] = _override_get_db
     client = TestClient(app)
 
     _IDEMPOTENCY_RESULTS.clear()
@@ -140,6 +151,7 @@ def test_scheduler_auth_replay_dry_run_isolation_and_restart_idempotency(monkeyp
     with ThreadPoolExecutor(max_workers=2) as pool:
         codes = list(pool.map(lambda _: _call_cleanup(), range(2)))
     assert codes == [200, 200]
+    app.dependency_overrides.clear()
 
 
 def test_start_session_restart_recovery_stale_reconciliation_and_emergency_cleanup(monkeypatch):
@@ -198,6 +210,7 @@ def test_concurrent_scheduler_execution_atomicity(monkeypatch):
     s = _sched_settings()
     monkeypatch.setattr("app.api.v1.scheduler.get_settings", lambda: s)
     monkeypatch.setattr("app.api.v1.risk.get_settings", lambda: s)
+    monkeypatch.setattr("app.db.session.SessionLocal", TestSessionLocal)
     monkeypatch.setattr("app.services.scheduler.is_within_action_window", lambda action, ist_now: (True, None))
     _IDEMPOTENCY_RESULTS.clear()
     _SEEN_IDEMPOTENCY_KEYS.clear()
@@ -208,21 +221,34 @@ def test_concurrent_scheduler_execution_atomicity(monkeypatch):
     finally:
         db.close()
 
-    client = TestClient(app)
+    def _override_get_db():
+        db_gen = TestSessionLocal()
+        try:
+            yield db_gen
+        finally:
+            db_gen.close()
 
-    def _fire():
-        return client.post(
-            "/api/v1/scheduler/trigger",
-            headers={"X-Scheduler-Secret": s.SCHEDULER_SECRET},
-            json={"action": "pre_market_report", "dry_run": False},
-        ).json()
+    app.dependency_overrides[get_db] = _override_get_db
+    try:
+        client = TestClient(app)
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: _fire(), range(2)))
-    replays = [r for r in results if r.get("idempotent_replay") is True]
-    fresh = [r for r in results if not r.get("idempotent_replay")]
-    assert len(fresh) == 1
-    assert len(replays) == 1
+        def _fire():
+            return client.post(
+                "/api/v1/scheduler/trigger",
+                headers={"X-Scheduler-Secret": s.SCHEDULER_SECRET},
+                json={"action": "pre_market_report", "dry_run": False},
+            ).json()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: _fire(), range(2)))
+        replays = [r for r in results if r.get("idempotent_replay") is True]
+        fresh = [r for r in results if not r.get("idempotent_replay")]
+        assert len(fresh) == 1
+        assert len(replays) == 1
+    finally:
+        app.dependency_overrides.clear()
+        _IDEMPOTENCY_RESULTS.clear()
+        _SEEN_IDEMPOTENCY_KEYS.clear()
 
 
 def test_frozen_checksums_and_cloud_parity_1000_vectors():
