@@ -75,10 +75,12 @@ class Settings(BaseSettings):
     SCHEDULER_SECRET: str = ""
     SCHEDULER_REPLAY_WINDOW_SEC: int = Field(default=300, ge=30, le=900)
 
-    # Paper Trading Settings (Phase 15.1 - separately authorized, disabled by default)
+    # Paper Trading Settings (Phase 15.1/15.3 - separately authorized, disabled by default)
     PAPER_TRADING_ENABLED: bool = False
+    PAPER_SESSION_AUTHORIZED: bool = False
     PAPER_TRADING_DEFAULT_CAPITAL_INR: float = Field(default=500000.0, gt=0)
     PAPER_ENTRY_START_IST: str = "09:45"
+    PAPER_EXECUTION_QUOTE_FRESHNESS_MAX_SECONDS: float = Field(default=15.0, gt=0.0, le=60.0)
 
     @field_validator("CORS_ORIGINS", "TELEGRAM_ALLOWED_CHAT_IDS", mode="before")
     @classmethod

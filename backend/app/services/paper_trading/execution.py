@@ -22,7 +22,7 @@ from app.models.paper_trading import (
     PaperPosition,
     PaperPositionEvent,
 )
-from app.models.risk import RiskKillSwitchState, RiskTradeProposal
+from app.models.risk import RiskCapitalAccount, RiskKillSwitchState, RiskTradeProposal
 from app.services.backtesting.configuration import load_backtesting_config
 from app.services.backtesting.fill_engine import simulate_side_aware_fill
 from app.services.paper_trading.portfolio import (
@@ -140,7 +140,7 @@ def execute_paper_entry(
     decision_log_id: int,
     proposal_uid: str,
     as_of_timestamp: datetime | None = None,
-    execution_freshness_max_seconds: float = DEFAULT_PAPER_EXECUTION_QUOTE_FRESHNESS_SEC,
+    execution_freshness_max_seconds: float | None = None,
     risk_cfg: RiskConfig | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
@@ -153,6 +153,12 @@ def execute_paper_entry(
     auth_ok, auth_err = check_paper_authorization(s)
     if not auth_ok:
         return {"executed": False, "status": "REJECTED", "reason": auth_err}
+
+    freshness_limit = (
+        float(execution_freshness_max_seconds)
+        if execution_freshness_max_seconds is not None
+        else float(s.PAPER_EXECUTION_QUOTE_FRESHNESS_MAX_SECONDS)
+    )
 
     now = as_of_timestamp or datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -242,7 +248,22 @@ def execute_paper_entry(
             )
             return {"executed": False, "status": "REJECTED", "reason": ord_rej.rejection_reason, "order_uid": ord_rej.order_uid}
 
-        # Account risk limits
+        # Account risk limits & consecutive-loss cooldown
+        risk_acc = db.execute(
+            select(RiskCapitalAccount).where(RiskCapitalAccount.account_uid == acc.risk_account_uid)
+        ).scalar_one_or_none()
+        if risk_acc is not None and risk_acc.cooldown_until is not None:
+            cd_until = risk_acc.cooldown_until if risk_acc.cooldown_until.tzinfo else risk_acc.cooldown_until.replace(tzinfo=timezone.utc)
+            if now < cd_until:
+                ord_rej = _reject_audit_order(
+                    db, acc=acc, idempotency_key=idem_key, proposal_uid=proposal.proposal_uid,
+                    ml_log_id=ml_log.id, source_episode_key=proposal.source_episode_key, instrument_id=inst.id,
+                    contract_symbol=inst.symbol, side="BUY", requested_qty=proposal.quantity,
+                    lot_size=inst.lot_size, reason="CONSECUTIVE_LOSS_COOLDOWN_ACTIVE",
+                    decision_ts=decision_ts, now=now,
+                )
+                return {"executed": False, "status": "REJECTED", "reason": ord_rej.rejection_reason, "order_uid": ord_rej.order_uid}
+
         init_cap = _d(acc.initial_capital)
         if (
             acc.open_positions_count >= cfg.capital.max_open_positions
@@ -289,7 +310,7 @@ def execute_paper_entry(
             )
             return {"executed": False, "status": "REJECTED", "reason": ord_rej.rejection_reason, "order_uid": ord_rej.order_uid}
 
-        if (now - qt).total_seconds() > execution_freshness_max_seconds:
+        if (now - qt).total_seconds() > freshness_limit:
             ord_rej = _reject_audit_order(
                 db, acc=acc, idempotency_key=idem_key, proposal_uid=proposal.proposal_uid,
                 ml_log_id=ml_log.id, source_episode_key=proposal.source_episode_key, instrument_id=inst.id,

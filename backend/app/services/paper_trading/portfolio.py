@@ -67,6 +67,17 @@ def check_paper_authorization(settings: Settings | None = None) -> tuple[bool, s
     return True, None
 
 
+def check_paper_session_authorization(settings: Settings | None = None) -> tuple[bool, str | None]:
+    """Verify explicit paper session authorization separate from PAPER_TRADING_ENABLED."""
+    ok, err = check_paper_authorization(settings)
+    if not ok:
+        return False, err
+    s = settings or get_settings()
+    if not s.PAPER_SESSION_AUTHORIZED:
+        return False, "PAPER_SESSION_NOT_AUTHORIZED"
+    return True, None
+
+
 def assert_account_invariants(acc: PaperAccount) -> None:
     """
     Enforce exact Decimal accounting invariants:
