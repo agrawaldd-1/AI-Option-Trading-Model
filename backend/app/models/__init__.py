@@ -54,6 +54,15 @@ from app.models.options_analysis import (
     OptionsComputationJob,
     OptionsQualityReport,
 )
+from app.models.paper_trading import (
+    PaperAccount,
+    PaperDailySummary,
+    PaperFill,
+    PaperOrder,
+    PaperPosition,
+    PaperPositionEvent,
+    PaperTrade,
+)
 from app.models.patterns import (
     DetectedPattern,
     PatternDefinitionModel,
@@ -135,4 +144,11 @@ __all__ = [
     "ChartPatternLifecycleEvent",
     "ChartPatternDetectionJob",
     "ChartPatternQualityReport",
+    "PaperAccount",
+    "PaperOrder",
+    "PaperFill",
+    "PaperPosition",
+    "PaperTrade",
+    "PaperDailySummary",
+    "PaperPositionEvent",
 ]

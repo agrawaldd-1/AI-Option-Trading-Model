@@ -75,6 +75,11 @@ class Settings(BaseSettings):
     SCHEDULER_SECRET: str = ""
     SCHEDULER_REPLAY_WINDOW_SEC: int = Field(default=300, ge=30, le=900)
 
+    # Paper Trading Settings (Phase 15.1 - separately authorized, disabled by default)
+    PAPER_TRADING_ENABLED: bool = False
+    PAPER_TRADING_DEFAULT_CAPITAL_INR: float = Field(default=500000.0, gt=0)
+    PAPER_ENTRY_START_IST: str = "09:45"
+
     @field_validator("CORS_ORIGINS", "TELEGRAM_ALLOWED_CHAT_IDS", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: str | list[str]) -> list[str]:
