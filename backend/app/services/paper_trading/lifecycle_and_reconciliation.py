@@ -300,6 +300,7 @@ def run_paper_deadline_tick(
     db: Session,
     *,
     account_uid: str = "PAPER_DEFAULT",
+    owner_uid: str | None = None,
     as_of_timestamp: datetime | None = None,
     feed_connected: bool = True,
     settings: Settings | None = None,
@@ -326,6 +327,10 @@ def run_paper_deadline_tick(
     now = as_of_timestamp or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
+    if owner_uid is not None and not verify_paper_worker_lease_owner(
+        db, account_uid=account_uid, owner_uid=owner_uid, as_of_timestamp=now
+    ):
+        return {"ran": False, "reason": "STALE_LEASE_OWNER_FENCED"}
     ist_now = now.astimezone(IST)
     sess_date = ist_now.date()
     cfg, _ = load_risk_config()
@@ -488,6 +493,30 @@ def renew_paper_worker_lease(
         return False
 
 
+def verify_paper_worker_lease_owner(
+    db: Session,
+    *,
+    worker_name: str = "paper_deadline_monitor",
+    account_uid: str = "PAPER_DEFAULT",
+    owner_uid: str,
+    as_of_timestamp: datetime | None = None,
+) -> bool:
+    """Fence stale workers: verify owner_uid still holds an active, unexpired DB lease."""
+    now = as_of_timestamp or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    row = db.execute(
+        select(PaperWorkerLease).where(
+            PaperWorkerLease.worker_name == worker_name,
+            PaperWorkerLease.account_uid == account_uid,
+        )
+    ).scalar_one_or_none()
+    if row is None or row.status != "ACTIVE" or row.owner_uid != owner_uid:
+        return False
+    exp_utc = row.lease_expires_at if row.lease_expires_at.tzinfo else row.lease_expires_at.replace(tzinfo=timezone.utc)
+    return now < exp_utc
+
+
 def release_paper_worker_lease(
     db: Session,
     *,
@@ -564,7 +593,7 @@ class PaperDeadlineMonitorWorker:
                             ttl_seconds=self.lease_ttl_seconds,
                         ):
                             break
-                        run_paper_deadline_tick(db, account_uid=account_uid, settings=settings)
+                        run_paper_deadline_tick(db, account_uid=account_uid, owner_uid=self.owner_uid, settings=settings)
                     except Exception:
                         db.rollback()
                     finally:

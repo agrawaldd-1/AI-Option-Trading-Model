@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
@@ -28,6 +29,8 @@ from app.services.paper_trading import (
     reconcile_daily_ledger,
     release_paper_worker_lease,
     renew_paper_worker_lease,
+    run_paper_deadline_tick,
+    verify_paper_worker_lease_owner,
 )
 from app.services.risk.engine import evaluate_risk_decision
 from app.services.risk.schemas import (
@@ -313,3 +316,155 @@ def test_a2_full_e2e_actual_frozen_ml_and_risk_engine_to_api(monkeypatch):
     finally:
         db.close()
         app.dependency_overrides.clear()
+
+
+def test_a1b_stale_lease_owner_fencing_and_concurrent_takeover():
+    db = TestSessionLocal()
+    try:
+        db.execute(text("DELETE FROM paper_worker_leases"))
+        db.commit()
+        s = _settings()
+        t0 = ENTRY_NOW
+        assert acquire_paper_worker_lease(db, account_uid="PAPER_FENCE", owner_uid="owner_1", ttl_seconds=30.0, as_of_timestamp=t0) is True
+
+        # After expiry, 4 concurrent contenders race to take over; exactly 1 acquires
+        t_exp = t0 + timedelta(seconds=45)
+
+        def _contend(idx: int):
+            d = TestSessionLocal()
+            try:
+                return acquire_paper_worker_lease(d, account_uid="PAPER_FENCE", owner_uid=f"contender_{idx}", ttl_seconds=30.0, as_of_timestamp=t_exp)
+            finally:
+                d.close()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            wins = list(pool.map(_contend, range(4)))
+        assert wins.count(True) == 1
+        winner = f"contender_{wins.index(True)}"
+
+        # Stale owner_1 is fenced out of run_paper_deadline_tick
+        assert verify_paper_worker_lease_owner(db, account_uid="PAPER_FENCE", owner_uid="owner_1", as_of_timestamp=t_exp) is False
+        fenced = run_paper_deadline_tick(db, account_uid="PAPER_FENCE", owner_uid="owner_1", as_of_timestamp=t_exp, settings=s)
+        assert fenced["ran"] is False
+        assert fenced["reason"] == "STALE_LEASE_OWNER_FENCED"
+
+        # Winning owner runs cleanly
+        ok_tick = run_paper_deadline_tick(db, account_uid="PAPER_FENCE", owner_uid=winner, as_of_timestamp=t_exp, settings=s)
+        assert ok_tick["ran"] is True
+    finally:
+        db.close()
+
+
+def test_a2b_raw_ingestion_to_strategy_ml_risk_rejection_paths():
+    from app.services.live_data.candle_aggregator import LiveCandleAggregator, persist_completed_candle
+    from app.services.live_data.upstream_pipeline import run_upstream_analysis_for_completed_candle
+    from app.services.live_data.shadow_inference import run_shadow_ml_inference
+    from app.services.live_data.tick_processor import LiveTickProcessor
+    from app.services.paper_trading import process_live_shadow_to_paper_entry
+
+    db = TestSessionLocal()
+    try:
+        _clean_all(db)
+        s = _settings()
+        get_or_create_paper_account(db, account_uid="PAPER_REJ_157")
+
+        # 1. Raw market ticks -> TickProcessor -> CandleAggregator -> completed 5m candle -> upstream analysis
+        tp = LiveTickProcessor()
+        agg = LiveCandleAggregator()
+        base_t = datetime(2026, 12, 30, 4, 40, 0, tzinfo=timezone.utc)
+        for sec, ltp in [(5, 24000.0), (150, 24015.0), (305, 24020.0)]:
+            ts_tick = base_t + timedelta(seconds=sec)
+            ev = tp.process_tick(
+                "NSE:NIFTY50-INDEX",
+                ts_tick,
+                ltp,
+                received_at=ts_tick,
+            )
+            if ev.get("accepted"):
+                c5 = agg.add_tick(
+                    "NSE:NIFTY50-INDEX",
+                    ev["exchange_timestamp"],
+                    ev["ltp"],
+                    received_at=ev["received_at"],
+                )
+                if c5 is not None and c5.get("completed"):
+                    persist_completed_candle(db, c5)
+                    run_upstream_analysis_for_completed_candle(
+                        db, candle_timestamp=c5["timestamp"], timeframe="5m",
+                        candle_available_at=c5.get("available_at"), symbol="NSE:NIFTY50-INDEX",
+                    )
+
+        # 2. Natural live shadow inference without overriding strategy/ML -> honest REJECTED / NO_TRADE due to insufficient warmup
+        inf_res = run_shadow_ml_inference(
+            db,
+            as_of_timestamp=base_t + timedelta(minutes=5, seconds=10),
+            candle_timestamp=base_t,
+            live_upstream_mode=True,
+            persist_audit=False,
+            bypass_safety_gate_for_test=True,
+        )
+        assert inf_res.get("decision") in (None, "NO_TRADE", "REJECTED")
+        p_rej = process_live_shadow_to_paper_entry(db, inf_res=inf_res, account_uid="PAPER_REJ_157", as_of_timestamp=ENTRY_NOW, settings=s)
+        assert p_rej["executed"] is False
+
+        # 3. Missing/NaN feature rejection through actual frozen ML model
+        schema_path = Path("/models/ml_artifacts/bundle_cb12b16225ff/full_99_baseline_control/feature_schema.json")
+        if not schema_path.exists():
+            schema_path = Path("models/ml_artifacts/bundle_cb12b16225ff/full_99_baseline_control/feature_schema.json")
+        cols = json.loads(schema_path.read_text(encoding="utf-8"))["feature_list"]
+        nan_vec = {c: float("nan") if idx == 0 else 0.1 for idx, c in enumerate(cols)}
+        ml_nan = evaluate_frozen_research_decision(
+            decision_timestamp=ENTRY_NOW - timedelta(minutes=5),
+            available_at=ENTRY_NOW,
+            inference_time=ENTRY_NOW,
+            feature_vector=nan_vec,
+            strategy_direction="BUY_CE",
+            strategy_name="momentum_breakout",
+            authoritative=True,
+            mode="LIVE_SHADOW",
+        )
+        assert ml_nan["decision"] == "REJECTED"
+
+        # 4. Risk rejection (wide bid-ask spread)
+        risk_rej = evaluate_risk_decision(
+            db,
+            RiskEvaluationRequest(
+                mode="SYNTHETIC_DIAGNOSTIC",
+                account_uid="SIM_RESEARCH_DEFAULT",
+                as_of_timestamp=ENTRY_NOW,
+                decision_timestamp=ENTRY_NOW - timedelta(minutes=5),
+                available_at=ENTRY_NOW,
+                strategy_name="momentum_breakout",
+                strategy_direction="BUY_CE",
+                source_episode_key=f"ep_rej_{uuid.uuid4().hex[:8]}",
+                ml_decision={
+                    "model_uid": "full_99_baseline_control_binary_lr_906a5473",
+                    "policy_version": "11d5.1.0",
+                    "horizon_minutes": 15,
+                    "raw_movement_score": 0.45,
+                    "threshold": 0.35357199572141323,
+                    "decision": "ALLOW_RESEARCH_SIGNAL",
+                    "execution_authorized": False,
+                    "feature_readiness": "READY",
+                },
+                contract=OptionContractQuoteInput(
+                    contract_symbol="NSE:NIFTY2710724000CE",
+                    option_type="CE",
+                    strike_price=24000.0,
+                    expiry_date=DEFAULT_EXPIRY,
+                    ltp=110.0,
+                    bid=100.0,
+                    ask=120.0,
+                    volume=5000,
+                    open_interest=50000,
+                    lot_size=75,
+                    lot_size_verified=True,
+                    quote_timestamp=ENTRY_NOW - timedelta(seconds=1),
+                    data_quality_status="VALID",
+                ),
+                spot_context=SpotContextInput(spot_price=24000.0, atr_5m=35.0, data_quality_status="VALID"),
+            ),
+        )
+        assert risk_rej["risk_decision"] == "RISK_REJECTED"
+    finally:
+        db.close()

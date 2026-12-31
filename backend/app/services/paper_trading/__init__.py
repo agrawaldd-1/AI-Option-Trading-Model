@@ -27,6 +27,7 @@ from app.services.paper_trading.lifecycle_and_reconciliation import (
     revoke_paper_session,
     run_paper_deadline_tick,
     transition_paper_session,
+    verify_paper_worker_lease_owner,
 )
 from app.services.paper_trading.portfolio import (
     DuplicateReservationError,
@@ -98,4 +99,5 @@ __all__ = [
     "run_paper_deadline_tick",
     "transition_paper_order",
     "transition_paper_session",
+    "verify_paper_worker_lease_owner",
 ]
