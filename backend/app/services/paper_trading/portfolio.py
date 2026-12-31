@@ -413,7 +413,12 @@ def reconstruct_portfolio_state(db: Session, *, account_uid: str) -> dict[str, A
         raise ValueError(f"PaperAccount not found: {account_uid}")
 
     open_positions = list(
-        db.execute(select(PaperPosition).where(PaperPosition.account_id == acc.id, PaperPosition.status == "OPEN")).scalars().all()
+        db.execute(
+            select(PaperPosition).where(
+                PaperPosition.account_id == acc.id,
+                PaperPosition.status.in_(("OPEN", "PENDING_EXIT", "UNRESOLVED_EXIT")),
+            )
+        ).scalars().all()
     )
     active_reservations = list(
         db.execute(select(PaperOrder).where(PaperOrder.account_id == acc.id, PaperOrder.status == "RESERVED")).scalars().all()

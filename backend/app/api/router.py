@@ -12,6 +12,7 @@ from app.api.v1.ml import router as ml_router
 from app.api.v1.news_events import events_router, news_router
 from app.api.v1.notifications import router as notifications_router
 from app.api.v1.options import router as options_router
+from app.api.v1.paper import router as paper_router
 from app.api.v1.patterns import router as patterns_router
 from app.api.v1.risk import router as risk_router
 from app.api.v1.scheduler import router as scheduler_router
@@ -38,6 +39,7 @@ api_router.include_router(market_context_router)
 api_router.include_router(strategies_router)
 api_router.include_router(ml_router)
 api_router.include_router(risk_router)
+api_router.include_router(paper_router)
 api_router.include_router(backtesting_router)
 api_router.include_router(broker_router)
 api_router.include_router(live_router)
