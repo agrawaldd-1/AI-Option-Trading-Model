@@ -401,6 +401,7 @@ def test_04_crash_recovery_stale_reservation_and_ledger_mismatch_blocking():
                 status="RESERVED",
                 decision_timestamp=ENTRY_NOW,
                 eligible_at=ENTRY_NOW,
+                created_at=ENTRY_NOW - timedelta(minutes=5),
             )
         )
         db.commit()

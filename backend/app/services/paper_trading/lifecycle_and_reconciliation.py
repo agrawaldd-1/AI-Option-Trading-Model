@@ -237,55 +237,62 @@ def recover_paper_account_state(
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
 
-    acc = _lock_paper_account(db, account_uid)
-    stale_reserved = list(
-        db.execute(
-            select(PaperOrder).where(PaperOrder.account_id == acc.id, PaperOrder.status == "RESERVED")
-        ).scalars().all()
-    )
-    released_orders: list[str] = []
-    preserved_active: list[str] = []
-    for ord_row in stale_reserved:
-        has_fill = db.execute(select(PaperFill.id).where(PaperFill.order_id == ord_row.id).limit(1)).scalar_one_or_none()
-        if has_fill is not None:
-            continue
-        created = ord_row.created_at if ord_row.created_at.tzinfo else ord_row.created_at.replace(tzinfo=timezone.utc)
-        age_sec = (now - created).total_seconds()
-        if stale_reservation_ttl_seconds > 0 and age_sec < stale_reservation_ttl_seconds:
-            preserved_active.append(ord_row.order_uid)
-            continue
-        amt = _d(ord_row.reserved_amount_inr)
-        if _d(acc.reserved_capital) >= amt:
-            acc.reserved_capital = _d(acc.reserved_capital) - amt
-            acc.available_cash = _d(acc.available_cash) + amt
-        ord_row.status = "CANCELLED"
-        ord_row.rejection_reason = "CRASH_RECOVERY_STALE_RESERVATION_RELEASED"
-        ord_row.updated_at = now
-        released_orders.append(ord_row.order_uid)
+    try:
+        acc = _lock_paper_account(db, account_uid)
+        stale_reserved = list(
+            db.execute(
+                select(PaperOrder).where(PaperOrder.account_id == acc.id, PaperOrder.status == "RESERVED")
+            ).scalars().all()
+        )
+        released_orders: list[str] = []
+        preserved_active: list[str] = []
+        for ord_row in stale_reserved:
+            has_fill = db.execute(select(PaperFill.id).where(PaperFill.order_id == ord_row.id).limit(1)).scalar_one_or_none()
+            if has_fill is not None:
+                continue
+            created = ord_row.created_at if ord_row.created_at.tzinfo else ord_row.created_at.replace(tzinfo=timezone.utc)
+            age_sec = (now - created).total_seconds()
+            if stale_reservation_ttl_seconds > 0 and age_sec < stale_reservation_ttl_seconds:
+                preserved_active.append(ord_row.order_uid)
+                continue
+            amt = _d(ord_row.reserved_amount_inr)
+            if _d(acc.reserved_capital) >= amt:
+                acc.reserved_capital = _d(acc.reserved_capital) - amt
+                acc.available_cash = _d(acc.available_cash) + amt
+            ord_row.status = "CANCELLED"
+            ord_row.rejection_reason = "CRASH_RECOVERY_STALE_RESERVATION_RELEASED"
+            ord_row.updated_at = now
+            released_orders.append(ord_row.order_uid)
 
-    if released_orders:
-        acc.updated_at = now
-        _update_equity_and_drawdown(acc)
-        sync_risk_capital_account(db, acc, as_of_utc=now)
+        if released_orders:
+            acc.updated_at = now
+            _update_equity_and_drawdown(acc)
+            sync_risk_capital_account(db, acc, as_of_utc=now)
+
+        open_positions = list(
+            db.execute(
+                select(PaperPosition).where(
+                    PaperPosition.account_id == acc.id,
+                    PaperPosition.status.in_(("OPEN", "PENDING_EXIT", "UNRESOLVED_EXIT")),
+                )
+            ).scalars().all()
+        )
+        active_cnt = len(open_positions)
+        pending_cnt = sum(1 for p in open_positions if p.status == "PENDING_EXIT")
+        unresolved_cnt = sum(1 for p in open_positions if p.status == "UNRESOLVED_EXIT")
         db.commit()
-
-    open_positions = list(
-        db.execute(
-            select(PaperPosition).where(
-                PaperPosition.account_id == acc.id,
-                PaperPosition.status.in_(("OPEN", "PENDING_EXIT", "UNRESOLVED_EXIT")),
-            )
-        ).scalars().all()
-    )
-    return {
-        "recovered": True,
-        "account_uid": account_uid,
-        "released_stale_reservations": released_orders,
-        "preserved_active_reservations": preserved_active,
-        "active_positions_count": len(open_positions),
-        "pending_exits_count": sum(1 for p in open_positions if p.status == "PENDING_EXIT"),
-        "unresolved_exits_count": sum(1 for p in open_positions if p.status == "UNRESOLVED_EXIT"),
-    }
+        return {
+            "recovered": True,
+            "account_uid": account_uid,
+            "released_stale_reservations": released_orders,
+            "preserved_active_reservations": preserved_active,
+            "active_positions_count": active_cnt,
+            "pending_exits_count": pending_cnt,
+            "unresolved_exits_count": unresolved_cnt,
+        }
+    except Exception:
+        db.rollback()
+        raise
 
 
 def run_paper_deadline_tick(
@@ -341,15 +348,6 @@ def run_paper_deadline_tick(
         sess.updated_at = now
         db.commit()
 
-    mon_res = monitor_open_positions(
-        db,
-        account_uid=account_uid,
-        as_of_timestamp=now,
-        feed_connected=feed_connected,
-        risk_cfg=cfg,
-        settings=s,
-    )
-
     sqoff_res = None
     if ist_now.time() >= t_sqoff:
         if sess is not None and sess.status in ("AUTHORIZED", "PRE_MARKET_READY", "OBSERVATION", "ACTIVE", "ENTRY_CLOSED", "DEGRADED"):
@@ -364,6 +362,15 @@ def run_paper_deadline_tick(
             risk_cfg=cfg,
             settings=s,
         )
+
+    mon_res = monitor_open_positions(
+        db,
+        account_uid=account_uid,
+        as_of_timestamp=now,
+        feed_connected=feed_connected,
+        risk_cfg=cfg,
+        settings=s,
+    )
 
     summary_res = None
     if ist_now.time() >= t_close:

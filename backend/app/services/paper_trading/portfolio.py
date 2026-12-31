@@ -6,7 +6,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -155,9 +155,10 @@ def sync_risk_capital_account(db: Session, acc: PaperAccount, *, as_of_utc: date
     risk_acc.updated_at = now
 
 
-def _lock_paper_account(db: Session, account_uid: str) -> PaperAccount:
+def _lock_paper_account(db: Session, account_uid: str, *, lock_timeout_ms: int = 5000) -> PaperAccount:
     q = select(PaperAccount).where(PaperAccount.account_uid == account_uid)
     if db.bind is not None and db.bind.dialect.name == "postgresql":
+        db.execute(text(f"SET LOCAL lock_timeout = '{int(lock_timeout_ms)}ms'"))
         q = q.with_for_update()
     acc = db.execute(q).scalar_one_or_none()
     if acc is None:

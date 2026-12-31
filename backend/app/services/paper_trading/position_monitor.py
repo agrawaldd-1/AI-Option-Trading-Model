@@ -8,7 +8,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
@@ -69,9 +69,10 @@ def compute_exit_charges_inr(*, exit_price: float, quantity: int, cfg: RiskConfi
     return _d(brokerage + stt + exchange_txn + sebi + gst)
 
 
-def _lock_position(db: Session, position_uid: str) -> PaperPosition | None:
+def _lock_position(db: Session, position_uid: str, *, lock_timeout_ms: int = 5000) -> PaperPosition | None:
     q = select(PaperPosition).where(PaperPosition.position_uid == position_uid)
     if db.bind is not None and db.bind.dialect.name == "postgresql":
+        db.execute(text(f"SET LOCAL lock_timeout = '{int(lock_timeout_ms)}ms'"))
         q = q.with_for_update()
     return db.execute(q).scalar_one_or_none()
 
@@ -266,8 +267,10 @@ def execute_paper_exit(
         _rollover_ist_windows(acc, now)
         pos = _lock_position(db, position_uid)
         if pos is None or pos.account_id != acc.id:
+            db.rollback()
             return {"exited": False, "status": "REJECTED", "reason": "POSITION_NOT_FOUND"}
         if pos.status == "CLOSED" or pos.open_qty <= 0:
+            db.rollback()
             return {"exited": False, "status": "DUPLICATE_EXIT_REJECTED", "reason": "POSITION_ALREADY_CLOSED", "position_uid": pos.position_uid}
 
         idem_key = f"pexit:{account_uid}:{pos.position_uid}"
@@ -275,6 +278,7 @@ def execute_paper_exit(
             select(PaperOrder).where(PaperOrder.account_id == acc.id, PaperOrder.idempotency_key == idem_key)
         ).scalar_one_or_none()
         if existing_exit_ord is not None and existing_exit_ord.status == "FILLED":
+            db.rollback()
             return {"exited": False, "status": "DUPLICATE_EXIT_REJECTED", "reason": "DUPLICATE_EXIT_ORDER", "order_uid": existing_exit_ord.order_uid}
 
         if not feed_connected:

@@ -220,6 +220,7 @@ def execute_paper_entry(
         _rollover_ist_windows(acc, now)
 
         if proposal.account_uid != acc.risk_account_uid:
+            db.rollback()
             return {"executed": False, "status": "REJECTED", "reason": "PROPOSAL_ACCOUNT_MISMATCH"}
 
         # Check durable PaperSession authorization (date-bounded, expiry-bounded, non-revoked)
@@ -227,15 +228,19 @@ def execute_paper_entry(
             select(PaperSession).where(PaperSession.account_uid == account_uid, PaperSession.session_date_ist == ist_now.date())
         ).scalar_one_or_none()
         if require_session_record and sess is None:
+            db.rollback()
             return {"executed": False, "status": "REJECTED", "reason": "PAPER_SESSION_NOT_AUTHORIZED"}
         if sess is not None:
             if sess.revoked:
+                db.rollback()
                 return {"executed": False, "status": "REJECTED", "reason": "PAPER_SESSION_REVOKED"}
             if sess.expires_at is not None:
                 exp_utc = sess.expires_at if sess.expires_at.tzinfo else sess.expires_at.replace(tzinfo=timezone.utc)
                 if now >= exp_utc:
+                    db.rollback()
                     return {"executed": False, "status": "REJECTED", "reason": "PAPER_SESSION_EXPIRED"}
             if sess.status not in ("AUTHORIZED", "PRE_MARKET_READY", "OBSERVATION", "ACTIVE"):
+                db.rollback()
                 return {"executed": False, "status": "REJECTED", "reason": f"PAPER_SESSION_STATE_BLOCKS_ENTRY:{sess.status}"}
 
         # Block new entries if unresolved prior-session exposure or failed reconciliation exists
@@ -252,6 +257,8 @@ def execute_paper_entry(
                     p_old.status = "UNRESOLVED_EXIT"
                     p_old.updated_at = now
                     db.commit()
+                else:
+                    db.rollback()
                 return {"executed": False, "status": "REJECTED", "reason": "PRIOR_SESSION_UNRESOLVED_EXPOSURE_BLOCKED"}
 
         failed_recon = db.execute(
@@ -264,12 +271,14 @@ def execute_paper_entry(
             .limit(1)
         ).scalar_one_or_none()
         if failed_recon is not None:
+            db.rollback()
             return {"executed": False, "status": "REJECTED", "reason": "UNRESOLVED_LEDGER_RECONCILIATION_FAILURE"}
 
         existing = db.execute(
             select(PaperOrder).where(PaperOrder.account_id == acc.id, PaperOrder.idempotency_key == idem_key)
         ).scalar_one_or_none()
         if existing is not None:
+            db.rollback()
             return {"executed": False, "status": "DUPLICATE_REJECTED", "reason": "DUPLICATE_SIGNAL_OR_ORDER", "order_uid": existing.order_uid}
 
         # Session & expiry window gates
