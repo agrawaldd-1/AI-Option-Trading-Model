@@ -653,14 +653,21 @@ def test_22_manual_exit_and_zero_broker_calls():
         _add_quote(db, inst_id=fx["inst"].id, ts=t_exit - timedelta(seconds=1), bid=Decimal("130.00"), ask=Decimal("131.00"))
         unauth = execute_manual_paper_exit(
             db, account_uid="PAPER_MON_TEST", position_uid=fx["pos"].position_uid,
-            authorized_by="", as_of_timestamp=t_exit, settings=_paper_settings(True),
+            authorized_by="", operator_api_key="", as_of_timestamp=t_exit, settings=_paper_settings(True),
         )
         assert unauth["exited"] is False
         assert unauth["reason"] == "MANUAL_EXIT_AUTHORIZATION_REQUIRED"
 
+        bad_key = execute_manual_paper_exit(
+            db, account_uid="PAPER_MON_TEST", position_uid=fx["pos"].position_uid,
+            authorized_by="operator_darshan", operator_api_key="wrong_key", as_of_timestamp=t_exit, settings=_paper_settings(True),
+        )
+        assert bad_key["exited"] is False
+        assert bad_key["reason"] == "MANUAL_EXIT_AUTHORIZATION_REQUIRED"
+
         auth_res = execute_manual_paper_exit(
             db, account_uid="PAPER_MON_TEST", position_uid=fx["pos"].position_uid,
-            authorized_by="operator_darshan", as_of_timestamp=t_exit, settings=_paper_settings(True),
+            authorized_by="operator_darshan", operator_api_key="b" * 24, as_of_timestamp=t_exit, settings=_paper_settings(True),
         )
         assert auth_res["exited"] is True
         assert auth_res["exit_reason"] == "MANUAL_EXIT"

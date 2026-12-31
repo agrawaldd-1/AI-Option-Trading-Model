@@ -202,3 +202,44 @@ class PaperPositionEvent(Base):
     details_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     event_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class PaperSession(Base):
+    __tablename__ = "paper_sessions"
+    __table_args__ = (UniqueConstraint("account_uid", "session_date_ist", name="uq_paper_sess_acc_date"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    session_uid: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    account_uid: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    session_date_ist: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="NOT_AUTHORIZED")
+    authorized_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    authorized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    revoked_reason: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    reconciliation_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    metadata_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    paper_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    execution_authorized: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class PaperReconciliationReport(Base):
+    __tablename__ = "paper_reconciliation_reports"
+    __table_args__ = (Index("ix_paper_recon_acc_date", "account_uid", "session_date_ist"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    report_uid: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    account_uid: Mapped[str] = mapped_column(String(64), nullable=False)
+    session_date_ist: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    mismatches_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    reconstructed_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    resolved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    resolved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

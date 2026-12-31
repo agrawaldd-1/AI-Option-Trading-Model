@@ -382,12 +382,21 @@ def run_scheduled_action(
             res = {"status": "DRY_RUN_OK", "action": action, "dry_run": True, "live_trading_enabled": s.LIVE_TRADING_ENABLED}
         else:
             reconciled = reconcile_stale_running_jobs(db, now_utc=cur)
+            paper_recovery = None
+            if s.PAPER_TRADING_ENABLED:
+                try:
+                    from app.services.paper_trading.lifecycle_and_reconciliation import recover_paper_account_state
+
+                    paper_recovery = recover_paper_account_state(db, as_of_timestamp=cur)
+                except Exception as exc:
+                    paper_recovery = {"recovered": False, "error": str(exc)}
             start_res = start_live_ingestion_job(db, settings=s)
             res = {
                 "status": "STARTED" if start_res.get("started") else "START_REJECTED",
                 "action": action,
                 "dry_run": False,
                 "reconciled_stale_jobs": reconciled,
+                "paper_recovery": paper_recovery,
                 "result": start_res,
                 "live_trading_enabled": s.LIVE_TRADING_ENABLED,
             }
@@ -396,9 +405,17 @@ def run_scheduled_action(
         if dry_run:
             res = {"status": "DRY_RUN_OK", "action": action, "dry_run": True, "live_trading_enabled": s.LIVE_TRADING_ENABLED}
         else:
+            paper_sqoff = None
+            if s.PAPER_TRADING_ENABLED:
+                try:
+                    from app.services.paper_trading.position_monitor import run_mandatory_square_off
+
+                    paper_sqoff = run_mandatory_square_off(db, as_of_timestamp=cur, settings=s)
+                except Exception as exc:
+                    paper_sqoff = {"completed": False, "error": str(exc)}
             stop_res = stop_live_ingestion_jobs(db)
             notifier.notify_event("CLEAN_SHUTDOWN", {"stopped_jobs": stop_res.get("stopped_jobs_count")}, dedup_key="CLEAN_SHUTDOWN")
-            res = {"status": "STOPPED", "action": action, "dry_run": False, "stop": stop_res}
+            res = {"status": "STOPPED", "action": action, "dry_run": False, "stop": stop_res, "paper_square_off": paper_sqoff}
             should_persist_idempotency = bool(stop_res.get("stopped"))
     elif action == "cleanup_session":
         if dry_run:
@@ -413,8 +430,16 @@ def run_scheduled_action(
         if dry_run:
             res = {"status": "DRY_RUN_OK", "action": action, "dry_run": True, "live_shadow_total": shadow_cnt}
         else:
+            paper_summary = None
+            if s.PAPER_TRADING_ENABLED:
+                try:
+                    from app.services.paper_trading.lifecycle_and_reconciliation import generate_paper_daily_summary
+
+                    paper_summary = generate_paper_daily_summary(db, as_of_timestamp=cur)
+                except Exception as exc:
+                    paper_summary = {"error": str(exc)}
             notifier.notify_event("END_OF_SESSION_SUMMARY", {"live_shadow_total": shadow_cnt, "dry_run": False}, dedup_key="END_OF_SESSION_SUMMARY")
-            res = {"status": "SUMMARY_QUEUED", "action": action, "dry_run": False, "live_shadow_total": shadow_cnt}
+            res = {"status": "SUMMARY_QUEUED", "action": action, "dry_run": False, "live_shadow_total": shadow_cnt, "paper_summary": paper_summary}
             should_persist_idempotency = True
     else:
         res = {"status": "UNSUPPORTED_ACTION", "action": action}

@@ -1,3 +1,8 @@
+from app.services.paper_trading.automation import (
+    get_active_paper_contract_symbols,
+    merge_open_position_subscriptions,
+    process_live_shadow_to_paper_entry,
+)
 from app.services.paper_trading.execution import (
     ALLOWED_ORDER_TRANSITIONS,
     DEFAULT_PAPER_EXECUTION_QUOTE_FRESHNESS_SEC,
@@ -5,6 +10,17 @@ from app.services.paper_trading.execution import (
     compute_entry_charges_inr,
     execute_paper_entry,
     transition_paper_order,
+)
+from app.services.paper_trading.lifecycle_and_reconciliation import (
+    ALLOWED_SESSION_TRANSITIONS,
+    PAPER_SESSION_STATES,
+    authorize_paper_session,
+    generate_paper_daily_summary,
+    reconcile_daily_ledger,
+    recover_paper_account_state,
+    resolve_reconciliation_report,
+    revoke_paper_session,
+    transition_paper_session,
 )
 from app.services.paper_trading.portfolio import (
     DuplicateReservationError,
@@ -34,15 +50,18 @@ from app.services.paper_trading.position_monitor import (
 __all__ = [
     "ACTIVE_POSITION_STATUSES",
     "ALLOWED_ORDER_TRANSITIONS",
+    "ALLOWED_SESSION_TRANSITIONS",
     "DEFAULT_PAPER_EXECUTION_QUOTE_FRESHNESS_SEC",
     "DuplicateReservationError",
     "EXIT_TRIGGER_PRIORITY",
     "InsufficientCapitalError",
     "InvalidOrderTransitionError",
+    "PAPER_SESSION_STATES",
     "PaperAccountingError",
     "PaperAuthorizationError",
     "RiskLimitBreachedError",
     "assert_account_invariants",
+    "authorize_paper_session",
     "check_paper_authorization",
     "check_paper_session_authorization",
     "check_risk_account_consistency",
@@ -51,11 +70,20 @@ __all__ = [
     "execute_manual_paper_exit",
     "execute_paper_entry",
     "execute_paper_exit",
+    "generate_paper_daily_summary",
+    "get_active_paper_contract_symbols",
     "get_or_create_paper_account",
+    "merge_open_position_subscriptions",
     "monitor_open_positions",
+    "process_live_shadow_to_paper_entry",
+    "reconcile_daily_ledger",
     "reconstruct_portfolio_state",
+    "recover_paper_account_state",
     "release_reservation",
     "reserve_capital",
+    "resolve_reconciliation_report",
+    "revoke_paper_session",
     "run_mandatory_square_off",
     "transition_paper_order",
+    "transition_paper_session",
 ]

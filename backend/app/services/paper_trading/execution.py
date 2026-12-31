@@ -21,6 +21,8 @@ from app.models.paper_trading import (
     PaperOrder,
     PaperPosition,
     PaperPositionEvent,
+    PaperReconciliationReport,
+    PaperSession,
 )
 from app.models.risk import RiskCapitalAccount, RiskKillSwitchState, RiskTradeProposal
 from app.services.backtesting.configuration import load_backtesting_config
@@ -141,6 +143,7 @@ def execute_paper_entry(
     proposal_uid: str,
     as_of_timestamp: datetime | None = None,
     execution_freshness_max_seconds: float | None = None,
+    require_session_record: bool = False,
     risk_cfg: RiskConfig | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
@@ -197,6 +200,15 @@ def execute_paper_entry(
     if proposal.quantity <= 0 or (proposal.quantity % inst.lot_size) != 0:
         return {"executed": False, "status": "REJECTED", "reason": "INVALID_WHOLE_LOT_QUANTITY"}
 
+    # Causal linkage verification between ML decision, Risk proposal, and Instrument
+    if (
+        proposal.ml_model_uid != ml_log.model_uid
+        or proposal.ml_policy_version != ml_log.policy_version
+        or proposal.contract_symbol != inst.symbol
+        or (ml_log.decision_timestamp is not None and proposal.decision_timestamp != ml_log.decision_timestamp)
+    ):
+        return {"executed": False, "status": "REJECTED", "reason": "PROPOSAL_ML_IDENTITY_MISMATCH"}
+
     decision_ts = ml_log.decision_timestamp or ml_log.as_of_timestamp
     idem_key = f"pexec:{account_uid}:{ml_log.id}:{proposal.proposal_uid}"
     ist_now = now.astimezone(IST)
@@ -206,6 +218,53 @@ def execute_paper_entry(
     try:
         acc = _lock_paper_account(db, account_uid)
         _rollover_ist_windows(acc, now)
+
+        if proposal.account_uid != acc.risk_account_uid:
+            return {"executed": False, "status": "REJECTED", "reason": "PROPOSAL_ACCOUNT_MISMATCH"}
+
+        # Check durable PaperSession authorization (date-bounded, expiry-bounded, non-revoked)
+        sess = db.execute(
+            select(PaperSession).where(PaperSession.account_uid == account_uid, PaperSession.session_date_ist == ist_now.date())
+        ).scalar_one_or_none()
+        if require_session_record and sess is None:
+            return {"executed": False, "status": "REJECTED", "reason": "PAPER_SESSION_NOT_AUTHORIZED"}
+        if sess is not None:
+            if sess.revoked:
+                return {"executed": False, "status": "REJECTED", "reason": "PAPER_SESSION_REVOKED"}
+            if sess.expires_at is not None:
+                exp_utc = sess.expires_at if sess.expires_at.tzinfo else sess.expires_at.replace(tzinfo=timezone.utc)
+                if now >= exp_utc:
+                    return {"executed": False, "status": "REJECTED", "reason": "PAPER_SESSION_EXPIRED"}
+            if sess.status not in ("AUTHORIZED", "PRE_MARKET_READY", "OBSERVATION", "ACTIVE"):
+                return {"executed": False, "status": "REJECTED", "reason": f"PAPER_SESSION_STATE_BLOCKS_ENTRY:{sess.status}"}
+
+        # Block new entries if unresolved prior-session exposure or failed reconciliation exists
+        prior_unresolved = db.execute(
+            select(PaperPosition).where(
+                PaperPosition.account_id == acc.id,
+                PaperPosition.status.in_(("OPEN", "PENDING_EXIT", "UNRESOLVED_EXIT")),
+            )
+        ).scalars().all()
+        for p_old in prior_unresolved:
+            p_open_ist = (p_old.opened_at if p_old.opened_at.tzinfo else p_old.opened_at.replace(tzinfo=timezone.utc)).astimezone(IST).date()
+            if p_open_ist < ist_now.date():
+                if p_old.status != "UNRESOLVED_EXIT":
+                    p_old.status = "UNRESOLVED_EXIT"
+                    p_old.updated_at = now
+                    db.commit()
+                return {"executed": False, "status": "REJECTED", "reason": "PRIOR_SESSION_UNRESOLVED_EXPOSURE_BLOCKED"}
+
+        failed_recon = db.execute(
+            select(PaperReconciliationReport)
+            .where(
+                PaperReconciliationReport.account_uid == account_uid,
+                PaperReconciliationReport.status == "FAILED",
+                PaperReconciliationReport.resolved.is_(False),
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if failed_recon is not None:
+            return {"executed": False, "status": "REJECTED", "reason": "UNRESOLVED_LEDGER_RECONCILIATION_FAILURE"}
 
         existing = db.execute(
             select(PaperOrder).where(PaperOrder.account_id == acc.id, PaperOrder.idempotency_key == idem_key)
@@ -281,19 +340,31 @@ def execute_paper_entry(
             )
             return {"executed": False, "status": "REJECTED", "reason": ord_rej.rejection_reason, "order_uid": ord_rej.order_uid}
 
-        # Fetch latest genuine FYERS OptionQuote
+        # Fetch latest causal genuine FYERS OptionQuote (handles out-of-order & duplicate quotes)
         quote = db.execute(
             select(OptionQuote)
-            .where(OptionQuote.instrument_id == inst.id, OptionQuote.data_source == "FYERS_LIVE_V3")
-            .order_by(OptionQuote.exchange_timestamp.desc(), OptionQuote.id.desc())
+            .where(
+                OptionQuote.instrument_id == inst.id,
+                OptionQuote.data_source == "FYERS_LIVE_V3",
+                OptionQuote.exchange_timestamp <= now,
+                OptionQuote.available_at <= now,
+            )
+            .order_by(OptionQuote.exchange_timestamp.desc(), OptionQuote.local_sequence.desc().nullslast(), OptionQuote.id.desc())
             .limit(1)
         ).scalar_one_or_none()
         if quote is None:
+            latest_any = db.execute(
+                select(OptionQuote)
+                .where(OptionQuote.instrument_id == inst.id, OptionQuote.data_source == "FYERS_LIVE_V3")
+                .order_by(OptionQuote.exchange_timestamp.desc(), OptionQuote.id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            rej_reason = "FUTURE_OPTION_QUOTE_REJECTED" if latest_any is not None else "MISSING_GENUINE_OPTION_QUOTE"
             ord_rej = _reject_audit_order(
                 db, acc=acc, idempotency_key=idem_key, proposal_uid=proposal.proposal_uid,
                 ml_log_id=ml_log.id, source_episode_key=proposal.source_episode_key, instrument_id=inst.id,
                 contract_symbol=inst.symbol, side="BUY", requested_qty=proposal.quantity,
-                lot_size=inst.lot_size, reason="MISSING_GENUINE_OPTION_QUOTE",
+                lot_size=inst.lot_size, reason=rej_reason,
                 decision_ts=decision_ts, now=now,
             )
             return {"executed": False, "status": "REJECTED", "reason": ord_rej.rejection_reason, "order_uid": ord_rej.order_uid}
@@ -310,7 +381,7 @@ def execute_paper_entry(
             )
             return {"executed": False, "status": "REJECTED", "reason": ord_rej.rejection_reason, "order_uid": ord_rej.order_uid}
 
-        if (now - qt).total_seconds() > freshness_limit:
+        if (now - qt).total_seconds() > freshness_limit or (now - q_avail).total_seconds() > freshness_limit:
             ord_rej = _reject_audit_order(
                 db, acc=acc, idempotency_key=idem_key, proposal_uid=proposal.proposal_uid,
                 ml_log_id=ml_log.id, source_episode_key=proposal.source_episode_key, instrument_id=inst.id,

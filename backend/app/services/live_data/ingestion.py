@@ -437,6 +437,10 @@ def process_queued_ticks(
                             },
                             dedup_key="CRITICAL_FEATURE_FAILURE",
                         )
+                    elif decision in ("BUY_CE", "BUY_PE") and get_settings().PAPER_TRADING_ENABLED and get_settings().PAPER_SESSION_AUTHORIZED:
+                        from app.services.paper_trading.automation import process_live_shadow_to_paper_entry
+
+                        process_live_shadow_to_paper_entry(db, inf_res=inf_res, as_of_timestamp=datetime.now(timezone.utc))
                 except Exception:
                     pass
 
@@ -461,6 +465,13 @@ def process_queued_ticks(
                 )
                 if q_res.get("inserted"):
                     quotes_inserted += 1
+                    if get_settings().PAPER_TRADING_ENABLED:
+                        try:
+                            from app.services.paper_trading.position_monitor import monitor_open_positions
+
+                            monitor_open_positions(db, as_of_timestamp=datetime.now(timezone.utc), feed_connected=ws_client.connected)
+                        except Exception:
+                            pass
                 elif q_res.get("duplicate"):
                     quotes_dup += 1
                 elif q_res.get("rejected"):

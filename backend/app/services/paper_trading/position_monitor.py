@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import math
 import uuid
 from datetime import datetime, time, timezone
@@ -134,7 +135,10 @@ def _validate_exit_quote(
         quote = latest_any
 
     qt = quote.exchange_timestamp if quote.exchange_timestamp.tzinfo else quote.exchange_timestamp.replace(tzinfo=timezone.utc)
-    if (now - qt).total_seconds() > freshness_limit:
+    q_avail = quote.available_at if (quote.available_at and quote.available_at.tzinfo) else (
+        quote.available_at.replace(tzinfo=timezone.utc) if quote.available_at else qt
+    )
+    if (now - qt).total_seconds() > freshness_limit or (now - q_avail).total_seconds() > freshness_limit:
         return quote, "STALE_EXIT_QUOTE"
 
     bid = float(quote.bid_price or 0.0)
@@ -528,14 +532,22 @@ def execute_manual_paper_exit(
     account_uid: str = "PAPER_DEFAULT",
     position_uid: str,
     authorized_by: str,
+    operator_api_key: str,
     as_of_timestamp: datetime | None = None,
     execution_freshness_max_seconds: float | None = None,
     feed_connected: bool = True,
     risk_cfg: RiskConfig | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
-    """Internal authorized manual exit for an open paper position."""
-    if not authorized_by or not authorized_by.strip():
+    """Internal authenticated manual exit for an open paper position."""
+    s = settings or get_settings()
+    if (
+        not authorized_by
+        or not authorized_by.strip()
+        or not operator_api_key
+        or len(s.RISK_OPERATOR_API_KEY) < 8
+        or not hmac.compare_digest(operator_api_key, s.RISK_OPERATOR_API_KEY)
+    ):
         return {"exited": False, "status": "REJECTED", "reason": "MANUAL_EXIT_AUTHORIZATION_REQUIRED"}
     return execute_paper_exit(
         db,
